@@ -50,6 +50,9 @@ export const zShopInput = z.object({
   commissionBps: z.number().int().min(0).max(5000).optional().nullable(),
   avgPrepMinutes: z.number().int().min(1).max(120).default(10),
   deliveryMode: z.enum(DELIVERY_MODES).optional(),
+  /** ONLINE: listed for customers · BILLING: counter billing only (never listed) · BOTH */
+  mode: z.enum(["ONLINE", "BILLING", "BOTH"]).optional(),
+  billingStyle: z.enum(["PRODUCTS", "MENU"]).optional(),
   address: z.object({
     line1: z.string().trim().min(3).max(200),
     line2: z.string().trim().max(200).optional().nullable(),
@@ -94,6 +97,8 @@ export async function createShop(actor: SessionUser, input: ShopInput, opts: { d
       commissionBps: input.commissionBps ?? null,
       avgPrepMinutes: input.avgPrepMinutes,
       deliveryMode: input.deliveryMode ?? "RIDER",
+      mode: input.mode ?? "ONLINE",
+      billingStyle: input.billingStyle ?? "PRODUCTS",
       // Approved, but inactive until the owner signs the seller agreement emailed below (signing activates it).
       approvalStatus: "APPROVED",
       isActive: false,
@@ -138,7 +143,9 @@ export async function updateShop(actor: SessionUser, shopId: string, input: Part
     }
   });
   await audit(actorOf(actor), "shop.update", "Shop", shopId, { before, after: input });
+  if (input.mode && input.mode !== before.mode) await modeChanged(shopId, before.mode, input.mode);
   if (input.ownerId && input.ownerId !== before.ownerId) await ownerJoined(actor, shopId, input.ownerId);
+  else if (input.mode && input.mode !== "BILLING" && before.mode === "BILLING") await issueAgreementIfNeeded(actor, shopId);
   return db.shop.findUniqueOrThrow({ where: { id: shopId } });
 }
 
@@ -167,6 +174,7 @@ export async function setShopActive(actor: SessionUser, shopId: string, active: 
   if (active && shop.approvalStatus !== "APPROVED") throw badRequest("Approve the shop before activating it");
   if (active && !shop.address) throw badRequest("Set the shop address and location before activating");
   if (active && !shop.ownerId) throw badRequest("Assign a shop owner before activating");
+  if (active && shop.mode === "BILLING") throw badRequest("This shop is set to billing only. Change it to 'Online + billing' to list it for customers.");
   if (active && !shop.agreementAcceptedAt) throw badRequest("The owner hasn't signed the seller agreement yet. Resend it from this page if needed.");
   const updated = await db.shop.update({ where: { id: shopId }, data: { isActive: active } });
   if (!active) await db.cartItem.deleteMany({ where: { shopId } });
@@ -335,4 +343,18 @@ export function customerWhere(search?: string): Prisma.CustomerWhereInput {
         },
       }
     : {};
+}
+
+/**
+ * Billing-only shops are never listed online. Switching to billing only takes the shop offline (and clears carts);
+ * switching back lists it again if the owner already signed the agreement (otherwise the agreement is emailed).
+ */
+async function modeChanged(shopId: string, from: string, to: string) {
+  if (to === "BILLING") {
+    await db.shop.update({ where: { id: shopId }, data: { isActive: false } });
+    await db.cartItem.deleteMany({ where: { shopId } });
+  } else if (from === "BILLING") {
+    const shop = await db.shop.findUniqueOrThrow({ where: { id: shopId }, select: { agreementAcceptedAt: true, approvalStatus: true, ownerId: true } });
+    if (shop.agreementAcceptedAt && shop.approvalStatus === "APPROVED" && shop.ownerId) await db.shop.update({ where: { id: shopId }, data: { isActive: true } });
+  }
 }

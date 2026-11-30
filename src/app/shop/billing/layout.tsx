@@ -1,0 +1,32 @@
+import { Receipt } from "lucide-react";
+import { getSessionUser } from "@/server/auth/session";
+import { billingShopFor } from "@/server/services/billing";
+import { AppError } from "@/server/errors";
+import { EmptyState } from "@/components/shared/misc";
+import { BillingTabs } from "./billing-tabs";
+
+export const dynamic = "force-dynamic";
+
+export default async function BillingLayout({ children }: { children: React.ReactNode }) {
+  const user = (await getSessionUser())!;
+  try {
+    await billingShopFor(user);
+  } catch (e) {
+    if (e instanceof AppError && (e.status === 403 || e.status === 404)) {
+      return (
+        <EmptyState
+          icon={Receipt}
+          title="Billing isn't switched on"
+          description="This shop is set up for online orders only. Ask your dealer or the Dukaan Express team to switch it to 'Online + billing' to bill customers at the counter."
+        />
+      );
+    }
+    throw e;
+  }
+  return (
+    <div className="space-y-3">
+      <BillingTabs owner={user.role === "SHOP_OWNER"} />
+      {children}
+    </div>
+  );
+}

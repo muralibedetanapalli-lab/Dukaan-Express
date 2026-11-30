@@ -15,6 +15,8 @@ export interface SessionUser {
   shopOwnerId: string | null;
   dealerId: string | null;
   riderId: string | null;
+  /** Cashiers: the one shop they bill for. */
+  cashierShopId: string | null;
 }
 
 /** Resolve the current user from the session cookie (validated against the DB). */
@@ -28,7 +30,13 @@ export async function resolveToken(token: string | undefined): Promise<SessionUs
   if (!claims) return null;
   const user = await db.user.findUnique({
     where: { id: claims.sub },
-    include: { customer: { select: { id: true } }, shopOwner: { select: { id: true } }, dealer: { select: { id: true } }, rider: { select: { id: true } } },
+    include: {
+      customer: { select: { id: true } },
+      shopOwner: { select: { id: true } },
+      dealer: { select: { id: true } },
+      rider: { select: { id: true } },
+      shopStaff: { select: { shopId: true } },
+    },
   });
   if (!user || user.deletedAt || user.status !== "ACTIVE") return null;
   if (user.sessionVersion !== claims.sv || user.role !== claims.role) return null;
@@ -42,6 +50,7 @@ export async function resolveToken(token: string | undefined): Promise<SessionUs
     shopOwnerId: user.shopOwner?.id ?? null,
     dealerId: user.dealer?.id ?? null,
     riderId: user.rider?.id ?? null,
+    cashierShopId: user.shopStaff?.shopId ?? null,
   };
 }
 

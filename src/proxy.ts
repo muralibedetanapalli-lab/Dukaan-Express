@@ -8,7 +8,7 @@ import { ROLE_HOME as HOME, SESSION_COOKIE, verifySession, type Role } from "@/s
  */
 const RULES: { prefix: string; roles: Role[]; login: string }[] = [
   { prefix: "/admin", roles: ["SUPER_ADMIN"], login: "/login/staff" },
-  { prefix: "/shop", roles: ["SHOP_OWNER"], login: "/login/staff" },
+  { prefix: "/shop", roles: ["SHOP_OWNER", "CASHIER"], login: "/login/staff" },
   { prefix: "/dealer", roles: ["DEALER"], login: "/login/staff" },
   { prefix: "/rider", roles: ["RIDER"], login: "/login/staff" },
   { prefix: "/checkout", roles: ["CUSTOMER"], login: "/login" },
@@ -40,6 +40,10 @@ export async function proxy(req: NextRequest) {
   }
   if (!rule.roles.includes(session.role)) {
     return NextResponse.redirect(new URL(HOME[session.role], req.url));
+  }
+  // Cashiers only bill: keep them inside the billing screens.
+  if (session.role === "CASHIER" && !(pathname === "/shop/billing" || pathname.startsWith("/shop/billing/"))) {
+    return NextResponse.redirect(new URL(HOME.CASHIER, req.url));
   }
   return NextResponse.next();
 }

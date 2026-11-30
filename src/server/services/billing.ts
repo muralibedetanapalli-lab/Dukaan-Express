@@ -1,0 +1,530 @@
+import "server-only";
+import { z } from "zod";
+import { db } from "@/server/db";
+import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
+import { hashPassword, passwordPolicy, temporaryPassword } from "@/server/auth/password";
+import type { SessionUser } from "@/server/auth/session";
+import { zPhone } from "@/server/http";
+import type { BillPayment } from "@/generated/prisma/client";
+import { unitLabel } from "@/lib/format";
+import { audit } from "./audit";
+import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
+import { sendWelcome } from "./welcome";
+
+/**
+ * Counter billing (POS), merged from TENT.
+ * - A shop's `mode` decides what it uses: ONLINE (orders only), BILLING (counter only, never listed) or BOTH.
+ * - Owners and their cashiers bill from the shop's product list (PRODUCTS) or a menu (MENU, no stock counting).
+ * - Bills are made on the device and may be made offline: each has a device `clientId`, and syncing the same bill
+ *   twice returns the first copy. The server gives each bill a running number and takes stock off.
+ * - Day close records the day's sales by payment mode, expenses and the cash counted in the drawer.
+ */
+
+const actorOf = (u: SessionUser) => ({ id: u.id, role: u.role });
+
+/** YYYY-MM-DD in India time. */
+export const istDate = (d: Date = new Date()) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+const isDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+export const istDaysAgo = (n: number) => istDate(new Date(Date.now() - n * 86_400_000));
+
+/** The shop this user bills for: a cashier's shop, or the owner's active shop. Billing must be switched on. */
+export async function billingShopFor(user: SessionUser) {
+  let shop;
+  if (user.role === "CASHIER") {
+    if (!user.cashierShopId) throw forbidden();
+    shop = await db.shop.findFirst({ where: { id: user.cashierShopId, deletedAt: null }, include: { address: true } });
+    if (!shop) throw notFound("Shop");
+  } else if (user.role === "SHOP_OWNER") {
+    shop = (await activeShopFor(user)).shop;
+  } else throw forbidden();
+  if (shop.mode === "ONLINE") throw forbidden("Billing isn't switched on for this shop. Ask your dealer or the admin to turn it on.");
+  return shop;
+}
+
+const requireOwner = (user: SessionUser) => {
+  if (user.role !== "SHOP_OWNER") throw forbidden("Only the shop owner can do this");
+};
+
+// ───────────────────────────── Catalogue & context ─────────────────────────────
+
+export async function billingCatalog(shopId: string) {
+  const items = await db.shopInventory.findMany({
+    where: { shopId, deletedAt: null },
+    include: {
+      product: { include: { category: { select: { name: true, sortOrder: true } }, images: { orderBy: { sortOrder: "asc" }, take: 1 } } },
+      variant: { select: { name: true } },
+    },
+  });
+  return items
+    .map((i) => ({
+      id: i.id,
+      name: i.product.name,
+      variant: i.variant?.name ?? null,
+      unit: unitLabel(i.product.unit, i.product.unitValue),
+      category: i.product.category.name,
+      categoryOrder: i.product.category.sortOrder,
+      price: i.sellingPrice,
+      mrp: i.mrp,
+      stock: i.stock,
+      trackStock: i.trackStock,
+      image: i.product.images[0]?.url ?? null,
+      barcode: i.product.barcode,
+      sku: i.shopSku ?? i.product.sku,
+    }))
+    .sort((a, b) => a.categoryOrder - b.categoryOrder || a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+}
+
+export async function billingContext(user: SessionUser) {
+  const shop = await billingShopFor(user);
+  const today = istDate();
+  const [catalog, lastToken] = await Promise.all([
+    billingCatalog(shop.id),
+    db.bill.aggregate({ where: { shopId: shop.id, businessDate: today }, _max: { token: true } }),
+  ]);
+  const a = shop.address;
+  return {
+    shop: {
+      id: shop.id,
+      name: shop.name,
+      phone: shop.contactPhone,
+      gstin: shop.gstNumber,
+      address: a ? [a.line1, a.line2, `${a.city} ${a.pincode}`].filter(Boolean).join(", ") : "",
+      style: shop.billingStyle,
+      tokensEnabled: shop.tokensEnabled,
+      footer: shop.receiptFooter,
+      mode: shop.mode,
+    },
+    cashier: { id: user.id, name: user.name ?? "Cashier", isOwner: user.role === "SHOP_OWNER" },
+    today,
+    lastToken: lastToken._max.token ?? 0,
+    catalog,
+    serverTime: new Date().toISOString(),
+  };
+}
+
+// ───────────────────────────── Bills ─────────────────────────────
+
+const PAYMENTS = ["CASH", "UPI", "CARD", "OTHER"] as const;
+
+export const zBill = z.object({
+  clientId: z.string().min(8).max(64),
+  billedAt: z.coerce.date(),
+  token: z.number().int().min(1).max(100_000).nullable().optional(),
+  items: z
+    .array(
+      z.object({
+        inventoryId: z.string().max(40).nullable().optional(),
+        name: z.string().trim().min(1).max(120),
+        variant: z.string().trim().max(60).nullable().optional(),
+        quantity: z.number().positive().max(100_000),
+        unitPrice: z.number().int().min(0).max(10_000_000),
+      }),
+    )
+    .min(1)
+    .max(300),
+  discount: z.number().int().min(0).max(100_000_000).default(0),
+  paymentMode: z.enum(PAYMENTS),
+  cashReceived: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  customerName: z.string().trim().max(80).nullable().optional(),
+  customerPhone: z.string().trim().max(15).nullable().optional(),
+});
+export type BillInput = z.infer<typeof zBill>;
+export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
+
+/** Save bills made on the device (idempotent by clientId). Returns the server number for each. */
+export async function syncBills(user: SessionUser, bills: BillInput[]) {
+  const shop = await billingShopFor(user);
+  const out: { clientId: string; id: string; number: number; duplicate: boolean }[] = [];
+  const ownIds = new Set(
+    (
+      await db.shopInventory.findMany({
+        where: { shopId: shop.id, id: { in: [...new Set(bills.flatMap((b) => b.items.map((i) => i.inventoryId).filter((x): x is string => !!x)))] } },
+        select: { id: true },
+      })
+    ).map((i) => i.id),
+  );
+  for (const b of bills) {
+    const existing = await db.bill.findUnique({ where: { shopId_clientId: { shopId: shop.id, clientId: b.clientId } }, select: { id: true, number: true } });
+    if (existing) {
+      out.push({ clientId: b.clientId, ...existing, duplicate: true });
+      continue;
+    }
+    const lines = b.items.map((i) => ({
+      inventoryId: i.inventoryId && ownIds.has(i.inventoryId) ? i.inventoryId : null,
+      name: i.name,
+      variant: i.variant || null,
+      quantity: Math.round(i.quantity * 1000) / 1000,
+      unitPrice: i.unitPrice,
+      lineTotal: Math.round(i.unitPrice * i.quantity),
+    }));
+    const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
+    if (b.discount > subtotal) throw badRequest("Discount can't be more than the bill amount");
+    // A device clock far ahead can't push a bill into the future.
+    const billedAt = b.billedAt.getTime() > Date.now() + 5 * 60_000 ? new Date() : b.billedAt;
+    try {
+      const saved = await db.$transaction(async (tx) => {
+        const seq = await tx.shop.update({ where: { id: shop.id }, data: { billSeq: { increment: 1 } }, select: { billSeq: true } });
+        const bill = await tx.bill.create({
+          data: {
+            shopId: shop.id,
+            number: seq.billSeq,
+            clientId: b.clientId,
+            token: shop.tokensEnabled ? (b.token ?? null) : null,
+            businessDate: istDate(billedAt),
+            itemCount: lines.reduce((s, l) => s + l.quantity, 0),
+            subtotal,
+            discount: b.discount,
+            total: subtotal - b.discount,
+            paymentMode: b.paymentMode,
+            cashReceived: b.paymentMode === "CASH" ? (b.cashReceived ?? null) : null,
+            customerName: b.customerName || null,
+            customerPhone: b.customerPhone || null,
+            cashierId: user.id,
+            cashierName: user.name,
+            billedAt,
+            items: { create: lines },
+          },
+          select: { id: true, number: true },
+        });
+        // Take sold units off stock (never below zero). Menu items don't track stock.
+        for (const l of lines) {
+          if (!l.inventoryId) continue;
+          const units = Math.round(l.quantity);
+          if (units <= 0) continue;
+          await tx.$executeRaw`UPDATE "ShopInventory" SET "stock" = GREATEST("stock" - ${units}, 0), "updatedAt" = NOW() WHERE "id" = ${l.inventoryId} AND "trackStock" = true`;
+        }
+        return bill;
+      });
+      out.push({ clientId: b.clientId, ...saved, duplicate: false });
+    } catch (e) {
+      // The same bill arriving twice at once: return the copy that won.
+      if (e && typeof e === "object" && "code" in e && e.code === "P2002") {
+        const again = await db.bill.findUnique({ where: { shopId_clientId: { shopId: shop.id, clientId: b.clientId } }, select: { id: true, number: true } });
+        if (again) {
+          out.push({ clientId: b.clientId, ...again, duplicate: true });
+          continue;
+        }
+      }
+      throw e;
+    }
+  }
+  return { saved: out };
+}
+
+export async function listBills(user: SessionUser, date: string) {
+  const shop = await billingShopFor(user);
+  if (!isDay(date)) throw badRequest("Invalid date");
+  return db.bill.findMany({ where: { shopId: shop.id, businessDate: date }, include: { items: true }, orderBy: { number: "desc" }, take: 500 });
+}
+
+/** Owner cancels a bill (wrong entry): it no longer counts in sales, and stock goes back. */
+export async function voidBill(user: SessionUser, billId: string, reason: string) {
+  requireOwner(user);
+  const shop = await billingShopFor(user);
+  const bill = await db.bill.findFirst({ where: { id: billId, shopId: shop.id }, include: { items: true } });
+  if (!bill) throw notFound("Bill");
+  if (bill.status === "VOID") throw conflict("This bill is already cancelled");
+  await db.$transaction(async (tx) => {
+    const r = await tx.bill.updateMany({
+      where: { id: bill.id, status: "PAID" },
+      data: { status: "VOID", voidedAt: new Date(), voidReason: reason, voidedById: user.id },
+    });
+    if (r.count !== 1) throw conflict("This bill is already cancelled");
+    for (const l of bill.items) {
+      const units = Math.round(l.quantity);
+      if (!l.inventoryId || units <= 0) continue;
+      await tx.$executeRaw`UPDATE "ShopInventory" SET "stock" = "stock" + ${units}, "updatedAt" = NOW() WHERE "id" = ${l.inventoryId} AND "trackStock" = true`;
+    }
+  });
+  await audit(actorOf(user), "bill.void", "Bill", bill.id, { after: { number: bill.number, reason } });
+  return { ok: true };
+}
+
+// ───────────────────────────── Day summary & close ─────────────────────────────
+
+export async function daySummary(shopId: string, date: string) {
+  if (!isDay(date)) throw badRequest("Invalid date");
+  const [byMode, voided, expenses, cashExpenses, closed, items] = await Promise.all([
+    db.bill.groupBy({ by: ["paymentMode"], where: { shopId, businessDate: date, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
+    db.bill.count({ where: { shopId, businessDate: date, status: "VOID" } }),
+    db.shopExpense.aggregate({ where: { shopId, date, deletedAt: null }, _sum: { amount: true } }),
+    db.shopExpense.aggregate({ where: { shopId, date, deletedAt: null, paymentMode: "CASH" }, _sum: { amount: true } }),
+    db.dayClose.findUnique({ where: { shopId_businessDate: { shopId, businessDate: date } } }),
+    db.billItem.groupBy({
+      by: ["name"],
+      where: { bill: { shopId, businessDate: date, status: "PAID" } },
+      _sum: { quantity: true, lineTotal: true },
+      orderBy: { _sum: { lineTotal: "desc" } },
+      take: 10,
+    }),
+  ]);
+  const mode = (m: BillPayment) => byMode.find((x) => x.paymentMode === m)?._sum.total ?? 0;
+  const sales = byMode.reduce((s, x) => s + (x._sum.total ?? 0), 0);
+  const exp = expenses._sum.amount ?? 0;
+  const cashExp = cashExpenses._sum.amount ?? 0;
+  return {
+    date,
+    billCount: byMode.reduce((s, x) => s + x._count, 0),
+    voidedCount: voided,
+    sales,
+    discount: byMode.reduce((s, x) => s + (x._sum.discount ?? 0), 0),
+    cash: mode("CASH"),
+    upi: mode("UPI"),
+    card: mode("CARD"),
+    other: mode("OTHER"),
+    expenses: exp,
+    cashExpenses: cashExp,
+    expectedCash: mode("CASH") - cashExp,
+    profit: sales - exp,
+    topItems: items.map((i) => ({ name: i.name, quantity: i._sum.quantity ?? 0, amount: i._sum.lineTotal ?? 0 })),
+    closed,
+  };
+}
+
+export const zCloseDay = z.object({
+  date: z.string().refine(isDay),
+  countedCash: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
+  note: z.string().trim().max(300).nullable().optional(),
+});
+
+/** Close (or re-close) a day: freezes the totals as they are now, with the cash counted in the drawer. */
+export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDay>) {
+  const shop = await billingShopFor(user);
+  if (input.date > istDate()) throw badRequest("You can't close a future day");
+  const s = await daySummary(shop.id, input.date);
+  const data = {
+    billCount: s.billCount,
+    sales: s.sales,
+    cash: s.cash,
+    upi: s.upi,
+    card: s.card,
+    other: s.other,
+    expenses: s.expenses,
+    cashExpenses: s.cashExpenses,
+    expectedCash: s.expectedCash,
+    countedCash: input.countedCash ?? null,
+    note: input.note || null,
+    closedById: user.id,
+    closedAt: new Date(),
+  };
+  const row = await db.dayClose.upsert({
+    where: { shopId_businessDate: { shopId: shop.id, businessDate: input.date } },
+    create: { shopId: shop.id, businessDate: input.date, ...data },
+    update: data,
+  });
+  await audit(actorOf(user), "billing.close_day", "Shop", shop.id, { after: { date: input.date, sales: s.sales, countedCash: input.countedCash } });
+  return row;
+}
+
+// ───────────────────────────── Expenses ─────────────────────────────
+
+export const EXPENSE_CATEGORIES = ["Stock purchase", "Rent", "Salary", "Electricity", "Gas", "Transport", "Repairs", "Packaging", "Other"] as const;
+
+export const zExpense = z.object({
+  date: z.string().refine(isDay, "Invalid date"),
+  category: z.string().trim().min(2).max(40),
+  amount: z.number().int().min(1).max(1_000_000_000),
+  paymentMode: z.enum(PAYMENTS).default("CASH"),
+  note: z.string().trim().max(200).nullable().optional(),
+});
+
+export async function addExpense(user: SessionUser, input: z.infer<typeof zExpense>) {
+  const shop = await billingShopFor(user);
+  if (input.date > istDate()) throw badRequest("Expense date can't be in the future");
+  const e = await db.shopExpense.create({ data: { shopId: shop.id, ...input, note: input.note || null, createdById: user.id } });
+  await audit(actorOf(user), "billing.expense_add", "ShopExpense", e.id, { after: input });
+  return e;
+}
+
+export async function deleteExpense(user: SessionUser, id: string) {
+  requireOwner(user);
+  const shop = await billingShopFor(user);
+  const r = await db.shopExpense.updateMany({ where: { id, shopId: shop.id, deletedAt: null }, data: { deletedAt: new Date() } });
+  if (r.count !== 1) throw notFound("Expense");
+  await audit(actorOf(user), "billing.expense_delete", "ShopExpense", id);
+  return { ok: true };
+}
+
+// ───────────────────────────── Reports ─────────────────────────────
+
+export async function billingReport(shopId: string, from: string, to: string) {
+  if (!isDay(from) || !isDay(to) || from > to) throw badRequest("Choose a valid date range");
+  const range = { gte: from, lte: to };
+  const [days, byMode, expenses, expByCat, items, bills] = await Promise.all([
+    db.bill.groupBy({
+      by: ["businessDate"],
+      where: { shopId, businessDate: range, status: "PAID" },
+      _sum: { total: true },
+      _count: true,
+      orderBy: { businessDate: "asc" },
+    }),
+    db.bill.groupBy({ by: ["paymentMode"], where: { shopId, businessDate: range, status: "PAID" }, _sum: { total: true }, _count: true }),
+    db.shopExpense.groupBy({ by: ["date"], where: { shopId, date: range, deletedAt: null }, _sum: { amount: true } }),
+    db.shopExpense.groupBy({
+      by: ["category"],
+      where: { shopId, date: range, deletedAt: null },
+      _sum: { amount: true },
+      orderBy: { _sum: { amount: "desc" } },
+    }),
+    db.billItem.groupBy({
+      by: ["name"],
+      where: { bill: { shopId, businessDate: range, status: "PAID" } },
+      _sum: { quantity: true, lineTotal: true },
+      orderBy: { _sum: { lineTotal: "desc" } },
+      take: 20,
+    }),
+    db.bill.aggregate({ where: { shopId, businessDate: range, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
+  ]);
+  const expByDay = new Map(expenses.map((e) => [e.date, e._sum.amount ?? 0]));
+  const allDays = [...new Set([...days.map((d) => d.businessDate), ...expenses.map((e) => e.date)])].sort();
+  const sales = bills._sum.total ?? 0;
+  const totalExpenses = expByCat.reduce((s, e) => s + (e._sum.amount ?? 0), 0);
+  return {
+    from,
+    to,
+    sales,
+    billCount: bills._count,
+    discount: bills._sum.discount ?? 0,
+    avgBill: bills._count ? Math.round(sales / bills._count) : 0,
+    expenses: totalExpenses,
+    profit: sales - totalExpenses,
+    byMode: PAYMENTS.map((m) => ({
+      mode: m,
+      amount: byMode.find((x) => x.paymentMode === m)?._sum.total ?? 0,
+      count: byMode.find((x) => x.paymentMode === m)?._count ?? 0,
+    })),
+    days: allDays.map((d) => {
+      const s = days.find((x) => x.businessDate === d);
+      const e = expByDay.get(d) ?? 0;
+      return { date: d, bills: s?._count ?? 0, sales: s?._sum.total ?? 0, expenses: e, profit: (s?._sum.total ?? 0) - e };
+    }),
+    expenseCategories: expByCat.map((e) => ({ category: e.category, amount: e._sum.amount ?? 0 })),
+    topItems: items.map((i) => ({ name: i.name, quantity: i._sum.quantity ?? 0, amount: i._sum.lineTotal ?? 0 })),
+  };
+}
+
+// ───────────────────────────── Settings & quick items ─────────────────────────────
+
+export const zBillingSettings = z.object({
+  billingStyle: z.enum(["PRODUCTS", "MENU"]).optional(),
+  tokensEnabled: z.boolean().optional(),
+  receiptFooter: z.string().trim().max(200).nullable().optional(),
+});
+
+export async function updateBillingSettings(user: SessionUser, input: z.infer<typeof zBillingSettings>) {
+  requireOwner(user);
+  const shop = await billingShopFor(user);
+  await db.shop.update({
+    where: { id: shop.id },
+    data: { ...input, receiptFooter: input.receiptFooter === undefined ? undefined : input.receiptFooter || null },
+  });
+  await audit(actorOf(user), "billing.settings", "Shop", shop.id, { after: input });
+  return { ok: true };
+}
+
+export const zQuickItem = z.object({
+  name: z.string().trim().min(2).max(120),
+  price: z.number().int().min(100).max(10_000_000),
+  categoryId: z.string().optional().nullable(),
+  stock: z.number().int().min(0).max(100_000).optional().nullable(),
+});
+
+/**
+ * Add a menu item or product straight from billing (name + price). Menu items don't track stock.
+ * The product is the shop's own, with a generated picture; it can be edited fully in Inventory later.
+ */
+export async function quickAddItem(user: SessionUser, input: z.infer<typeof zQuickItem>) {
+  requireOwner(user);
+  const shop = await billingShopFor(user);
+  const menu = shop.billingStyle === "MENU";
+  const categoryId =
+    input.categoryId ||
+    shop.categoryId ||
+    (await db.category.findFirst({ where: { isActive: true, deletedAt: null }, orderBy: { sortOrder: "asc" }, select: { id: true } }))?.id;
+  if (!categoryId) throw badRequest("Create a category first");
+  const inv = await createInventory(
+    shop.id,
+    user,
+    zInventoryInput.parse({
+      product: { name: input.name, categoryId, unit: "pcs", weightGrams: 250, lengthCm: 10, breadthCm: 10, heightCm: 5, images: [] },
+      mrp: input.price,
+      sellingPrice: input.price,
+      // Menu items are made to order: keep them available online without counting stock.
+      stock: menu ? 9999 : (input.stock ?? 0),
+      isAvailable: true,
+    }),
+    { notify: false },
+  );
+  if (menu) await db.shopInventory.update({ where: { id: inv.id }, data: { trackStock: false } });
+  return { id: inv.id };
+}
+
+// ───────────────────────────── Cashiers ─────────────────────────────
+
+export const zCashier = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z.email().transform((e) => e.toLowerCase()),
+  phone: zPhone.optional().nullable(),
+  password: z.string().max(100).optional().nullable(),
+});
+
+export async function listCashiers(user: SessionUser) {
+  requireOwner(user);
+  const shop = await billingShopFor(user);
+  const rows = await db.shopStaff.findMany({
+    where: { shopId: shop.id, user: { deletedAt: null } },
+    include: { user: { select: { id: true, name: true, email: true, phone: true, status: true, lastLoginAt: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  return rows.map((r) => r.user);
+}
+
+export async function createCashier(user: SessionUser, input: z.infer<typeof zCashier>) {
+  requireOwner(user);
+  const shop = await billingShopFor(user);
+  const password = input.password || temporaryPassword();
+  if (!passwordPolicy.test(password)) throw badRequest(passwordPolicy.message);
+  const clash = await db.user.findFirst({ where: { OR: [{ email: input.email }, ...(input.phone ? [{ phone: input.phone }] : [])] } });
+  if (clash) throw conflict("A user with this email or mobile number already exists");
+  const u = await db.user.create({
+    data: {
+      role: "CASHIER",
+      name: input.name,
+      email: input.email,
+      phone: input.phone || null,
+      passwordHash: await hashPassword(password),
+      shopStaff: { create: { shopId: shop.id, createdById: user.id } },
+    },
+  });
+  await audit(actorOf(user), "cashier.create", "User", u.id, { after: { name: input.name, email: input.email, shopId: shop.id } });
+  await sendWelcome(u.id, password);
+  return { id: u.id, temporaryPassword: input.password ? null : password };
+}
+
+async function ownCashier(user: SessionUser, cashierId: string) {
+  requireOwner(user);
+  const shop = await billingShopFor(user);
+  const staff = await db.shopStaff.findFirst({ where: { userId: cashierId, shopId: shop.id }, include: { user: true } });
+  if (!staff || staff.user.deletedAt) throw notFound("Cashier");
+  return staff;
+}
+
+export async function setCashierActive(user: SessionUser, cashierId: string, active: boolean) {
+  const staff = await ownCashier(user, cashierId);
+  await db.user.update({ where: { id: staff.userId }, data: { status: active ? "ACTIVE" : "INACTIVE", sessionVersion: { increment: 1 } } });
+  await audit(actorOf(user), active ? "cashier.activate" : "cashier.deactivate", "User", staff.userId);
+  return { ok: true };
+}
+
+export async function resetCashierPassword(user: SessionUser, cashierId: string) {
+  const staff = await ownCashier(user, cashierId);
+  const password = temporaryPassword();
+  await db.user.update({ where: { id: staff.userId }, data: { passwordHash: await hashPassword(password), sessionVersion: { increment: 1 } } });
+  await audit(actorOf(user), "cashier.password_reset", "User", staff.userId);
+  return { temporaryPassword: password };
+}
+
+export type BillingContext = Awaited<ReturnType<typeof billingContext>>;
+export type DaySummary = Awaited<ReturnType<typeof daySummary>>;
+export type BillingReport = Awaited<ReturnType<typeof billingReport>>;

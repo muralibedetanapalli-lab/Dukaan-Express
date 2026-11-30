@@ -18,6 +18,7 @@ enum UserRole {
   CUSTOMER
   DEALER
   RIDER
+  CASHIER // billing staff of one shop (counter billing only)
 }
 
 enum UserStatus {
@@ -178,6 +179,7 @@ model User {
   shopOwner     ShopOwner?
   dealer        Dealer?
   rider         Rider?
+  shopStaff     ShopStaff?
   notifications Notification[]
   deviceTokens  DeviceToken[]
   auditLogs     AuditLog[]
@@ -284,6 +286,12 @@ model Shop {
   bulkDeliveryFee   Int     @default(0) // paise; flat fee for seller delivery
   bulkPickup        Boolean @default(true) // buyer may collect from the shop
   bulkPayOnDelivery Boolean @default(true) // buyer may pay the seller on delivery / pickup
+  /// What the shop uses Dukaan for: online orders, counter billing (POS) or both.
+  mode              ShopMode     @default(ONLINE)
+  billingStyle      BillingStyle @default(PRODUCTS) // PRODUCTS: kirana product list · MENU: restaurant-style menu
+  billSeq           Int          @default(0) // last bill number issued
+  tokensEnabled     Boolean      @default(true) // print a daily token number on each bill
+  receiptFooter     String?
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   deletedAt        DateTime?
@@ -302,6 +310,10 @@ model Shop {
   cartItems   CartItem[]
   agreements  ShopAgreement[]
   bulkPurchases BulkOrder[] @relation("BulkBuyer")
+  staff         ShopStaff[]
+  bills         Bill[]
+  expenses      ShopExpense[]
+  dayCloses     DayClose[]
   bulkSales     BulkOrder[] @relation("BulkSeller")
 
   @@index([approvalStatus, isActive])
@@ -472,6 +484,7 @@ model ShopInventory {
   isAvailable       Boolean         @default(true)
   bulkPrice         Int? // paise per unit for bulk buyers; null = not sold in bulk
   bulkMinQty        Int             @default(1)
+  trackStock        Boolean         @default(true) // false for menu items (made to order): billing doesn't touch stock
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   deletedAt         DateTime?
@@ -479,6 +492,7 @@ model ShopInventory {
   cartItems  CartItem[]
   orderItems OrderItem[]
   bulkItems  BulkOrderItem[]
+  billItems  BillItem[]
 
   @@unique([shopId, productId, variantKey])
   @@index([productId])
@@ -1307,4 +1321,127 @@ model BulkOrderItem {
   lineTotal   Int
 
   @@index([bulkOrderId])
+}
+
+enum ShopMode {
+  ONLINE // listed for customers; online orders only
+  BILLING // counter billing only; never listed online
+  BOTH // online orders + counter billing on the same stock
+}
+
+enum BillingStyle {
+  PRODUCTS
+  MENU
+}
+
+/// A cashier: billing-only login for one shop.
+model ShopStaff {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shopId      String
+  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@index([shopId])
+}
+
+enum BillPayment {
+  CASH
+  UPI
+  CARD
+  OTHER
+}
+
+enum BillStatus {
+  PAID
+  VOID
+}
+
+/// A counter (POS) sale. Bills can be made offline on the device and synced later: `clientId` makes sync idempotent.
+model Bill {
+  id            String      @id @default(cuid())
+  shopId        String
+  shop          Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  number        Int // per-shop running number, assigned when it reaches the server
+  clientId      String // generated on the device
+  token         Int? // daily token number shown to the customer
+  businessDate  String // YYYY-MM-DD (IST) of billedAt
+  status        BillStatus  @default(PAID)
+  itemCount     Float
+  subtotal      Int
+  discount      Int         @default(0)
+  total         Int
+  paymentMode   BillPayment
+  cashReceived  Int?
+  customerName  String?
+  customerPhone String?
+  cashierId     String
+  cashierName   String?
+  billedAt      DateTime // when it was billed on the device
+  syncedAt      DateTime    @default(now())
+  voidedAt      DateTime?
+  voidReason    String?
+  voidedById    String?
+  items         BillItem[]
+
+  @@unique([shopId, clientId])
+  @@unique([shopId, number])
+  @@index([shopId, businessDate])
+}
+
+model BillItem {
+  id          String         @id @default(cuid())
+  billId      String
+  bill        Bill           @relation(fields: [billId], references: [id], onDelete: Cascade)
+  inventoryId String?
+  inventory   ShopInventory? @relation(fields: [inventoryId], references: [id], onDelete: SetNull)
+  name        String
+  variant     String?
+  quantity    Float
+  unitPrice   Int
+  lineTotal   Int
+
+  @@index([billId])
+  @@index([inventoryId])
+}
+
+model ShopExpense {
+  id          String    @id @default(cuid())
+  shopId      String
+  shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  date        String // YYYY-MM-DD
+  category    String
+  amount      Int
+  paymentMode BillPayment @default(CASH)
+  note        String?
+  createdById String
+  createdAt   DateTime  @default(now())
+  deletedAt   DateTime?
+
+  @@index([shopId, date])
+}
+
+/// End-of-day close: the day's counter sales, expenses and the cash counted in the drawer.
+model DayClose {
+  id           String   @id @default(cuid())
+  shopId       String
+  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  businessDate String
+  billCount    Int
+  sales        Int
+  cash         Int
+  upi          Int
+  card         Int
+  other        Int
+  expenses     Int
+  cashExpenses Int
+  expectedCash Int
+  countedCash  Int?
+  note         String?
+  closedById   String
+  closedAt     DateTime @default(now())
+
+  @@unique([shopId, businessDate])
 }

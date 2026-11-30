@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -43,6 +44,8 @@ function greeting(now: Date) {
 export default async function ShopDashboardPage() {
   const user = (await getSessionUser())!;
   const { shop } = await activeShopFor(user);
+  // Billing-only shops have no online dashboard: open billing.
+  if (shop.mode === "BILLING") redirect("/shop/billing");
   const d = await shopDashboard(shop.id);
   const now = new Date();
   const firstName = (user.name ?? "there").split(" ")[0];

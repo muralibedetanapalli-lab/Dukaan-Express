@@ -1,0 +1,17 @@
+import { getSessionUser } from "@/server/auth/session";
+import { billingShopFor } from "@/server/services/billing";
+import { BillingSettingsClient } from "./settings-client";
+
+export const metadata = { title: "Printer & settings" };
+export const dynamic = "force-dynamic";
+
+export default async function BillingSettingsPage() {
+  const user = (await getSessionUser())!;
+  const shop = await billingShopFor(user);
+  return (
+    <BillingSettingsClient
+      owner={user.role === "SHOP_OWNER"}
+      settings={{ billingStyle: shop.billingStyle, tokensEnabled: shop.tokensEnabled, receiptFooter: shop.receiptFooter ?? "" }}
+    />
+  );
+}

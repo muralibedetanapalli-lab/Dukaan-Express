@@ -540,11 +540,17 @@ export async function issueAgreementIfNeeded(actor: SessionUser | null, shopId: 
   const shop = await db.shop.findUnique({
     where: { id: shopId },
     select: {
+      mode: true,
       agreementAcceptedAt: true,
-      owner: { select: { user: { select: { email: true } } } },
+      owner: { select: { userId: true, user: { select: { email: true } } } },
     },
   });
   if (!shop || shop.agreementAcceptedAt || !shop.owner?.user.email) return null;
+  // Billing-only shops aren't listed online, so no seller agreement: the owner can start billing straight away.
+  if (shop.mode === "BILLING") {
+    await releaseWelcome(shop.owner.userId);
+    return null;
+  }
   return issueAgreement(actor, shopId);
 }
 
@@ -619,7 +625,7 @@ export async function acceptAgreement(token: string, input: { name: string; code
       where: { id: ag.shopId },
       include: { address: true, owner: { select: { userId: true } } },
     });
-    const canGoLive = shop.approvalStatus === "APPROVED" && !!shop.address && !!shop.ownerId;
+    const canGoLive = shop.mode !== "BILLING" && shop.approvalStatus === "APPROVED" && !!shop.address && !!shop.ownerId;
     await tx.shop.update({
       where: { id: shop.id },
       data: {

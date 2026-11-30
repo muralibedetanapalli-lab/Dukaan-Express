@@ -130,6 +130,8 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
               commissionPercent: shop.commissionBps == null ? "" : String(shop.commissionBps / 100),
               avgPrepMinutes: String(shop.avgPrepMinutes),
               deliveryMode: shop.deliveryMode,
+              shopMode: shop.mode,
+              billingStyle: shop.billingStyle,
               address: {
                 line1: a?.line1 ?? "",
                 line2: a?.line2 ?? "",

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, CopyCheck, Loader2, LocateFixed, MapPin } from "lucide-react";
+import { CheckCircle2, CopyCheck, Globe, Loader2, LocateFixed, MapPin, Package, Receipt, Store, UtensilsCrossed } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -34,9 +34,19 @@ export interface ShopFormValue {
   commissionPercent: string; // blank → platform default
   avgPrepMinutes: string;
   deliveryMode: DeliveryModeKey;
+  shopMode: ShopModeKey;
+  billingStyle: "PRODUCTS" | "MENU";
   address: { line1: string; line2: string; landmark: string; city: string; state: string; pincode: string; latitude: string; longitude: string };
   hours: { dayOfWeek: number; openTime: string; closeTime: string; isClosed: boolean }[];
 }
+
+export type ShopModeKey = "ONLINE" | "BILLING" | "BOTH";
+
+const SHOP_MODES = [
+  { key: "ONLINE" as const, icon: Globe, label: "Online orders only", hint: "Listed in the customer app; customers order for delivery" },
+  { key: "BILLING" as const, icon: Receipt, label: "Billing only", hint: "Counter billing (POS) with printed bills; not listed online" },
+  { key: "BOTH" as const, icon: Store, label: "Online + billing", hint: "Online orders and counter billing share the same stock" },
+];
 
 export const blankShop: ShopFormValue = {
   name: "",
@@ -52,6 +62,8 @@ export const blankShop: ShopFormValue = {
   commissionPercent: "",
   avgPrepMinutes: "10",
   deliveryMode: "RIDER",
+  shopMode: "ONLINE",
+  billingStyle: "PRODUCTS",
   address: { line1: "", line2: "", landmark: "", city: "", state: "", pincode: "", latitude: "", longitude: "" },
   hours: DAYS.map((_, d) => ({ dayOfWeek: d, openTime: "07:00", closeTime: "23:00", isClosed: false })),
 };
@@ -121,6 +133,8 @@ export function ShopForm({
         commissionBps: v.commissionPercent === "" ? null : Math.round(Number(v.commissionPercent) * 100),
         avgPrepMinutes: Number(v.avgPrepMinutes) || 10,
         deliveryMode: v.deliveryMode,
+        mode: v.shopMode,
+        billingStyle: v.billingStyle,
         address: { ...v.address, line2: v.address.line2 || null, landmark: v.address.landmark || null, latitude: Number(v.address.latitude), longitude: Number(v.address.longitude) },
         hours: v.hours,
       };
@@ -148,8 +162,67 @@ export function ShopForm({
     }
   }
 
+  const online = v.shopMode !== "BILLING";
   return (
     <form onSubmit={submit} className="space-y-4">
+      <Card className="gap-4 p-5">
+        <div>
+          <p className="font-semibold">How will this shop use Dukaan Express?</p>
+          <p className="text-xs text-muted-foreground">You can change this later.</p>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {SHOP_MODES.map((m) => (
+            <button
+              key={m.key}
+              type="button"
+              onClick={() => set("shopMode", m.key)}
+              className={cn(
+                "rounded-xl border p-3 text-left transition",
+                v.shopMode === m.key ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted",
+              )}
+            >
+              <m.icon className="mb-1.5 size-5 text-primary" />
+              <span className="block text-sm font-semibold">{m.label}</span>
+              <span className="block text-xs text-muted-foreground">{m.hint}</span>
+            </button>
+          ))}
+        </div>
+        {v.shopMode !== "ONLINE" && (
+          <div className="space-y-2 border-t pt-3">
+            <p className="text-sm font-medium">What does the shop bill?</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(
+                [
+                  ["PRODUCTS", Package, "Products", "Kirana, supermarket, medical, general store: bill from the product list (search or scan)"],
+                  ["MENU", UtensilsCrossed, "Menu", "Restaurant, tiffin centre, cafe, juice shop: tap items on a menu, no stock counting"],
+                ] as const
+              ).map(([k, Icon, label, hint]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => set("billingStyle", k)}
+                  className={cn(
+                    "flex items-start gap-3 rounded-xl border p-3 text-left transition",
+                    v.billingStyle === k ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted",
+                  )}
+                >
+                  <Icon className="mt-0.5 size-5 shrink-0 text-primary" />
+                  <span>
+                    <span className="block text-sm font-semibold">{label}</span>
+                    <span className="block text-xs text-muted-foreground">{hint}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {v.shopMode === "BILLING" && (
+          <p className="rounded-lg bg-muted p-2.5 text-xs text-muted-foreground">
+            Billing-only shops aren&apos;t listed for customers and don&apos;t need the seller agreement. The owner gets their login by email straight away.
+          </p>
+        )}
+      </Card>
+
       <Card className="gap-4 p-5">
         <p className="font-semibold">Basic details</p>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -327,8 +400,8 @@ export function ShopForm({
       </Card>
 
       <Card className="gap-4 p-5">
-        <p className="font-semibold">Delivery & commercial</p>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <p className="font-semibold">{online ? "Delivery & commercial" : "Shop hours"}</p>
+        <div className={cn("grid gap-3 sm:grid-cols-3", !online && "hidden")}>
           <F label="Delivery radius (km) *">
             <Input value={v.deliveryRadiusKm} onChange={(e) => set("deliveryRadiusKm", e.target.value)} required inputMode="decimal" />
           </F>

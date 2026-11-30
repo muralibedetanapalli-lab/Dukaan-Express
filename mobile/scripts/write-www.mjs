@@ -42,9 +42,14 @@ const logo = `<div class="logo"><svg width="36" height="36" viewBox="0 0 24 24" 
 
 mkdirSync("www", { recursive: true });
 writeFileSync("www/index.html", page(`${logo}<h1>${name}</h1><p id="msg">Loading…</p><script>location.replace(START)</script>`));
+// Partner app: counter billing keeps working offline (the billing page is saved on the phone by its service worker).
+const billingButton =
+  role === "shop"
+    ? `<button style="background:#fff;color:${color};border:2px solid ${color}" onclick="location.replace(${JSON.stringify(`${server}/shop/billing`)})">Open billing (works offline)</button>`
+    : "";
 writeFileSync(
   "www/offline.html",
-  page(`${logo}<h1>You're offline</h1><p id="msg">We couldn't reach ${name}. Check your internet connection and try again.</p><button onclick="retry()">Try again</button>
+  page(`${logo}<h1>You're offline</h1><p id="msg">We couldn't reach ${name}. Check your internet connection and try again.</p><button onclick="retry()">Try again</button>${billingButton}
 <script>window.addEventListener('online', retry);</script>`),
 );
 console.log(`www written for ${role} → ${start}`);

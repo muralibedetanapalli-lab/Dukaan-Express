@@ -15,7 +15,7 @@ import { audit, SYSTEM_ACTOR } from "./audit";
  * Sent at most once per user. Email failures are logged, never thrown, so they can't break onboarding.
  */
 
-type Role = "SHOP_OWNER" | "DEALER" | "RIDER";
+type Role = "SHOP_OWNER" | "SHOP_BILLING" | "DEALER" | "RIDER" | "CASHIER";
 
 const COPY: Record<Role, { app: string; heading: (brand: string) => string; intro: string; next: string[] }> = {
   SHOP_OWNER: {
@@ -37,6 +37,18 @@ const COPY: Record<Role, { app: string; heading: (brand: string) => string; intr
       "Add your bank account to receive your commission share",
       "Add riders for your area",
     ],
+  },
+  SHOP_BILLING: {
+    app: "Dukaan Partner",
+    heading: (b) => `Welcome to ${b}, your billing is ready`,
+    intro: "Your shop's billing account is active. Sign in to bill customers at the counter, print bills and see your daily sales.",
+    next: ["Add your products or menu items", "Connect your Bluetooth bill printer in Billing → Settings", "Add cashiers if someone else bills at the counter"],
+  },
+  CASHIER: {
+    app: "Dukaan Partner",
+    heading: (b) => `Welcome to ${b}, you're set up as a cashier`,
+    intro: "You've been added as a cashier. Sign in to bill customers at the counter.",
+    next: ["Sign in on the shop's phone or tablet", "Open Billing and start a new bill", "Ask the owner to connect the bill printer if bills don't print"],
   },
   RIDER: {
     app: "Dukaan Rider",
@@ -103,6 +115,12 @@ export async function sendWelcome(userId: string, password: string | null) {
     select: { id: true, role: true, name: true, email: true, phone: true, status: true, welcomeSentAt: true, deletedAt: true },
   });
   if (!u || u.welcomeSentAt || u.deletedAt || !u.email || !(u.role in COPY)) return { sent: false };
+  // Owners whose shops are all billing-only get the billing welcome.
+  let role = u.role as Role;
+  if (role === "SHOP_OWNER") {
+    const shops = await db.shop.findMany({ where: { owner: { userId }, deletedAt: null }, select: { mode: true } });
+    if (shops.length && shops.every((x) => x.mode === "BILLING")) role = "SHOP_BILLING";
+  }
   // Claim it first so two activations at once can't send it twice.
   const claimed = await db.user.updateMany({ where: { id: userId, welcomeSentAt: null }, data: { welcomeSentAt: new Date() } });
   if (claimed.count !== 1) return { sent: false };
@@ -112,7 +130,7 @@ export async function sendWelcome(userId: string, password: string | null) {
       to: u.email,
       ...welcomeEmail({
         brand: s.platform.name || "Dukaan Express",
-        role: u.role as Role,
+        role,
         name: u.name ?? "there",
         email: u.email,
         phone: u.phone,

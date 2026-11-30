@@ -12,7 +12,38 @@ export const dynamic = "force-dynamic";
 
 export default async function ShopLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUser();
-  if (!user || user.role !== "SHOP_OWNER") redirect("/login/staff?next=/shop");
+  if (!user || (user.role !== "SHOP_OWNER" && user.role !== "CASHIER")) redirect("/login/staff?next=/shop");
+
+  // Cashiers only bill, for the one shop they belong to.
+  if (user.role === "CASHIER") {
+    const shop = user.cashierShopId ? await db.shop.findFirst({ where: { id: user.cashierShopId, deletedAt: null } }) : null;
+    if (!shop) {
+      return (
+        <div className="p-6">
+          <EmptyState icon={Store} title="Shop not found" description="Your cashier account isn't linked to a shop any more. Ask the shop owner." />
+        </div>
+      );
+    }
+    return (
+      <ShopChrome
+        cashier
+        shop={{
+          id: shop.id,
+          name: shop.name,
+          acceptingOrders: shop.acceptingOrders,
+          isActive: shop.isActive,
+          approvalStatus: shop.approvalStatus,
+          agreementSigned: true,
+          mode: shop.mode,
+        }}
+        shops={[]}
+        ownerName={user.name ?? "Cashier"}
+      >
+        {children}
+      </ShopChrome>
+    );
+  }
+
   let ctx;
   try {
     ctx = await activeShopFor(user);
@@ -20,24 +51,37 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
     if (e instanceof AppError && e.status === 404) {
       return (
         <div className="p-6">
-          <EmptyState icon={Store} title="No shop assigned yet" description="Your account is active, but the administrator hasn't assigned a shop to you. Please contact support." />
+          <EmptyState
+            icon={Store}
+            title="No shop assigned yet"
+            description="Your account is active, but the administrator hasn't assigned a shop to you. Please contact support."
+          />
         </div>
       );
     }
     throw e;
   }
   const { shop, shops } = ctx;
-  // Until the owner signs the seller agreement (emailed at onboarding) the panel shows only how to sign it.
-  const pending = shop.agreementAcceptedAt
-    ? null
-    : await db.shopAgreement.findFirst({ where: { shopId: shop.id, status: "PENDING" }, orderBy: { createdAt: "desc" }, select: { sentTo: true } });
+  // Shops selling online must sign the seller agreement first; billing-only shops don't need it.
+  const needsAgreement = !shop.agreementAcceptedAt && shop.mode !== "BILLING";
+  const pending = needsAgreement
+    ? await db.shopAgreement.findFirst({ where: { shopId: shop.id, status: "PENDING" }, orderBy: { createdAt: "desc" }, select: { sentTo: true } })
+    : null;
   return (
     <ShopChrome
-      shop={{ id: shop.id, name: shop.name, acceptingOrders: shop.acceptingOrders, isActive: shop.isActive, approvalStatus: shop.approvalStatus, agreementSigned: !!shop.agreementAcceptedAt }}
+      shop={{
+        id: shop.id,
+        name: shop.name,
+        acceptingOrders: shop.acceptingOrders,
+        isActive: shop.isActive,
+        approvalStatus: shop.approvalStatus,
+        agreementSigned: !!shop.agreementAcceptedAt,
+        mode: shop.mode,
+      }}
       shops={shops.map((s) => ({ id: s.id, name: s.name }))}
       ownerName={user.name ?? "Owner"}
     >
-      {shop.agreementAcceptedAt ? children : <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={pending?.sentTo ?? null} />}
+      {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={pending?.sentTo ?? null} /> : children}
     </ShopChrome>
   );
 }
