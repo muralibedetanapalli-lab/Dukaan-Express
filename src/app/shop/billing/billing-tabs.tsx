@@ -16,12 +16,18 @@ const TABS = [
   { href: "/shop/billing/settings", label: "Printer & settings", icon: Printer, who: "all", menuOnly: false },
 ] as const;
 
+/** Billing screens this person can open. The web sidebar lists them; phones show them as tabs. */
+export function billingLinks(owner: boolean, ownMenu: boolean) {
+  return TABS.filter((t) => (t.who === "all" || (t.who === "owner") === owner) && (!t.menuOnly || ownMenu));
+}
+
 export function BillingTabs({ owner, ownMenu }: { owner: boolean; /** billing-only restaurant with its own menu */ ownMenu: boolean }) {
   const path = usePathname();
   return (
-    <nav className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none]">
+    // On the web these are in the sidebar.
+    <nav className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] md:hidden">
       <div className="flex w-max gap-1.5">
-        {TABS.filter((t) => (t.who === "all" || (t.who === "owner") === owner) && (!t.menuOnly || ownMenu)).map((t) => {
+        {billingLinks(owner, ownMenu).map((t) => {
           const on = t.href === "/shop/billing" ? path === t.href : path.startsWith(t.href);
           return (
             <Link

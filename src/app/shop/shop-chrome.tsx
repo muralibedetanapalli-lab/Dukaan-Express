@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { Boxes, Calculator, ClipboardList, IndianRupee, LayoutDashboard, LogOut, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
+import { Boxes, Calculator, ChevronsUpDown, ClipboardList, IndianRupee, LayoutDashboard, LogOut, Menu, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import {
 import { NotificationBell } from "@/components/shared/notification-bell";
 import { api, errorMessage } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
+import { billingLinks } from "./billing/billing-tabs";
 
 type Mode = "ONLINE" | "BILLING" | "BOTH";
 const ITEMS = {
@@ -40,6 +41,21 @@ const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
 };
 const MOBILE_SLOTS = 6;
 
+type Link_ = { href: string; label: string; icon: (typeof ITEMS)["home"]["icon"]; exact?: boolean };
+/** Web sidebar: billing screens are listed in it instead of as tabs. */
+function webSections(mode: Mode, cashier: boolean, ownMenu: boolean): { title?: string; items: Link_[] }[] {
+  const billing = (owner: boolean) => billingLinks(owner, ownMenu).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
+  if (cashier) return [{ items: billing(false) }];
+  const online = [{ ...ITEMS.home, exact: true }, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings];
+  if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.settings] }];
+  if (mode === "BILLING") return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [ITEMS.stock, ITEMS.accounts, ITEMS.settings] }];
+  return [
+    { title: "Online", items: online },
+    { title: "Billing", items: billing(true) },
+    { title: "Shop", items: [ITEMS.accounts, ITEMS.settings] },
+  ];
+}
+
 export function ShopChrome({
   shop,
   shops,
@@ -47,7 +63,7 @@ export function ShopChrome({
   cashier = false,
   children,
 }: {
-  shop: { id: string; name: string; acceptingOrders: boolean; isActive: boolean; approvalStatus: string; agreementSigned: boolean; mode: Mode };
+  shop: { id: string; name: string; acceptingOrders: boolean; isActive: boolean; approvalStatus: string; agreementSigned: boolean; mode: Mode; ownMenu?: boolean };
   shops: { id: string; name: string }[];
   ownerName: string;
   /** Cashiers only see billing. */
@@ -57,6 +73,8 @@ export function ShopChrome({
   const path = usePathname();
   const router = useRouter();
   const [accepting, setAccepting] = useState(shop.acceptingOrders);
+  const [collapsed, setCollapsed] = useState(false);
+  const sections = webSections(shop.mode, cashier, !!shop.ownMenu);
   const nav = cashier ? [] : NAV[shop.mode];
   const online = shop.mode !== "BILLING" && !cashier;
   // Phones: up to 6 tabs; with more, the last slot becomes "More".
@@ -86,13 +104,89 @@ export function ShopChrome({
   }
 
   const isActive = (href: string) => (href === "/shop" ? path === "/shop" : path.startsWith(href));
+  const webActive = (l: Link_) => (l.exact ? path === l.href : path.startsWith(l.href));
 
   return (
-    <div className="min-h-dvh bg-muted/30">
+    <div className="min-h-dvh bg-muted/30 md:flex">
+      {/* Web: dark sidebar, folded to icons with the menu button */}
+      <aside
+        className={cn(
+          "sticky top-0 hidden h-dvh shrink-0 flex-col bg-slate-900 text-slate-100 transition-[width] md:flex",
+          collapsed ? "w-[4.5rem]" : "w-64",
+        )}
+      >
+        <div className="flex h-16 items-center gap-3 border-b border-slate-800 px-4">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground">
+            {cashier ? <Receipt className="size-5" /> : <Store className="size-5" />}
+          </span>
+          {!collapsed && (
+            <span className="min-w-0">
+              <span className="block truncate font-bold leading-tight">{shop.name}</span>
+              <span className="block truncate text-xs opacity-70">{cashier ? `Cashier · ${ownerName}` : ownerName}</span>
+            </span>
+          )}
+        </div>
+        <nav className="flex-1 space-y-4 overflow-y-auto p-3">
+          {sections.map((sec, i) => (
+            <div key={i} className="space-y-1">
+              {sec.title && !collapsed && <p className="px-3 pb-1 text-[11px] font-semibold tracking-wider uppercase opacity-50">{sec.title}</p>}
+              {sec.items.map((n) => (
+                <Link
+                  key={n.href}
+                  href={n.href}
+                  title={n.label}
+                  className={cn(
+                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition",
+                    collapsed && "justify-center px-0",
+                    webActive(n) ? "bg-slate-800 text-white" : "opacity-75 hover:bg-slate-800/70 hover:opacity-100",
+                  )}
+                >
+                  <n.icon className={cn("size-5 shrink-0", webActive(n) && "text-emerald-400")} />
+                  {!collapsed && <span className="truncate">{n.label}</span>}
+                </Link>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="space-y-1 border-t border-slate-800 p-3">
+          {shops.length > 1 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                title="Switch shop"
+                className={cn("flex w-full items-center gap-2 rounded-lg bg-slate-800 px-3 py-2.5 text-left text-sm font-medium", collapsed && "justify-center px-0")}
+              >
+                {collapsed ? <Store className="size-5" /> : <span className="flex-1 truncate">Switch shop</span>}
+                {!collapsed && <ChevronsUpDown className="size-4 opacity-70" />}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="w-56">
+                {shops.map((s) => (
+                  <DropdownMenuItem key={s.id} onClick={() => switchShop(s.id)} className={cn(s.id === shop.id && "font-semibold text-primary")}>
+                    {s.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          <button
+            type="button"
+            onClick={logout}
+            title="Log out"
+            className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm opacity-75 hover:bg-slate-800/70 hover:opacity-100", collapsed && "justify-center px-0")}
+          >
+            <LogOut className="size-5 shrink-0" />
+            {!collapsed && <span>Log out</span>}
+          </button>
+        </div>
+      </aside>
+
+      <div className="min-w-0 flex-1">
       <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 md:max-w-none md:px-6">
+          <Button variant="ghost" size="icon" className="hidden md:inline-flex" onClick={() => setCollapsed((c) => !c)} aria-label={collapsed ? "Show menu" : "Hide menu"}>
+            <Menu className="size-5" />
+          </Button>
           <DropdownMenu>
-            <DropdownMenuTrigger className="flex min-w-0 items-center gap-2 text-left">
+            <DropdownMenuTrigger className="flex min-w-0 items-center gap-2 text-left md:hidden">
               <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
                 {cashier ? <Receipt className="size-4" /> : <Store className="size-4" />}
               </span>
@@ -118,15 +212,6 @@ export function ShopChrome({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <nav className="ml-4 hidden items-center gap-0.5 md:flex">
-            {nav.map((n) => (
-              <Button key={n.href} asChild variant="ghost" size="sm" className={cn(isActive(n.href) && "bg-secondary text-primary")}>
-                <Link href={n.href} title={n.label}>
-                  <n.icon /> <span className={cn(nav.length > 6 && "hidden lg:inline")}>{n.label}</span>
-                </Link>
-              </Button>
-            ))}
-          </nav>
           <div className="ml-auto flex items-center gap-2">
             {online && (
               <label className="flex items-center gap-2 text-xs font-semibold">
@@ -137,7 +222,7 @@ export function ShopChrome({
               </label>
             )}
             {cashier ? (
-              <Button variant="ghost" size="sm" onClick={logout}>
+              <Button variant="ghost" size="sm" onClick={logout} className="md:hidden">
                 <LogOut className="size-4" /> <span className="hidden sm:inline">Log out</span>
               </Button>
             ) : (
@@ -153,7 +238,8 @@ export function ShopChrome({
           </div>
         )}
       </header>
-      <main className={cn("mx-auto max-w-6xl px-4 pt-4 md:pb-10", nav.length ? "pb-24" : "pb-6")}>{children}</main>
+      <main className={cn("mx-auto max-w-6xl px-4 pt-4 md:max-w-none md:px-6 md:pb-10", nav.length ? "pb-24" : "pb-6")}>{children}</main>
+      </div>
       {nav.length > 0 && (
         <nav className="fixed inset-x-0 bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden">
           <ul className="grid" style={{ gridTemplateColumns: `repeat(${mobileMain.length + (mobileMore.length ? 1 : 0)}, minmax(0, 1fr))` }}>

@@ -35,6 +35,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
           approvalStatus: shop.approvalStatus,
           agreementSigned: true,
           mode: shop.mode,
+          ownMenu: shop.mode === "BILLING" && shop.billingStyle === "MENU",
         }}
         shops={[]}
         ownerName={user.name ?? "Cashier"}
@@ -77,6 +78,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
         approvalStatus: shop.approvalStatus,
         agreementSigned: !!shop.agreementAcceptedAt,
         mode: shop.mode,
+        ownMenu: shop.mode === "BILLING" && shop.billingStyle === "MENU",
       }}
       shops={shops.map((s) => ({ id: s.id, name: s.name }))}
       ownerName={user.name ?? "Owner"}

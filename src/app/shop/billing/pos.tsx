@@ -64,6 +64,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
   const [cat, setCat] = useState<string | null>(null);
   const [charge, setCharge] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
+  const [discount, setDiscount] = useState("");
   const [receipt, setReceipt] = useState<ReceiptBill | null>(null);
   const [custom, setCustom] = useState(false);
   // Fresh dialog fields each time one opens.
@@ -260,6 +261,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
       customerPhone: bill.customerPhone,
     };
     setLines([]);
+    setDiscount("");
     setCharge(false);
     setCartOpen(false);
     setReceipt(r);
@@ -303,7 +305,9 @@ export function Pos({ initial }: { initial: BillingContext }) {
       subtotal={subtotal}
       count={count}
       onQty={setQty}
-      onClear={() => setLines([])}
+      discount={discount}
+      onDiscount={setDiscount}
+      onClear={() => (setLines([]), setDiscount(""))}
       onCharge={() => (setDialogKey((k) => k + 1), setCharge(true))}
       onCustom={() => (setDialogKey((k) => k + 1), setCustom(true))}
     />
@@ -311,6 +315,8 @@ export function Pos({ initial }: { initial: BillingContext }) {
 
   return (
     <div className="space-y-3">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="space-y-3">
       {/* Connection & sync status */}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {online ? (
@@ -338,9 +344,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
           </span>
         )}
       </div>
-
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="space-y-3">
+          <h1 className="hidden text-2xl font-bold md:block">New bill</h1>
           <div className="flex gap-2">
             <div className="relative flex-1">
               {menu ? (
@@ -353,8 +357,8 @@ export function Pos({ initial }: { initial: BillingContext }) {
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), onSearchEnter())}
-                placeholder={menu ? "Search the menu" : "Search or scan barcode"}
-                className="pl-9"
+                placeholder={menu ? "Search the menu" : "Search item or scan barcode…"}
+                className="pl-9 md:h-12 md:rounded-xl md:bg-card md:text-base"
                 autoComplete="off"
               />
             </div>
@@ -381,8 +385,8 @@ export function Pos({ initial }: { initial: BillingContext }) {
                     type="button"
                     onClick={() => setCat(c)}
                     className={cn(
-                      "rounded-full border px-3 py-1 text-xs font-semibold",
-                      cat === c ? "border-primary bg-primary/10 text-primary" : "bg-card text-muted-foreground",
+                      "rounded-full border px-3 py-1 text-xs font-semibold md:px-4 md:py-2 md:text-sm",
+                      cat === c ? "border-primary bg-primary/10 text-primary md:bg-primary md:text-primary-foreground" : "bg-card text-muted-foreground md:border-transparent md:bg-muted",
                     )}
                   >
                     {c ?? "All"}
@@ -401,33 +405,43 @@ export function Pos({ initial }: { initial: BillingContext }) {
                   ? "Nothing to bill yet. In Inventory, add a category and items with a selling price, or use “Custom item” on the bill."
                   : "No products yet. Add products in Inventory, or use “Custom item” on the bill."}
             </Card>
-          ) : menu ? (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
-              {shown.map((i) => {
-                const n = lines.find((l) => l.inventoryId === i.id)?.quantity ?? 0;
-                return (
-                  <button
-                    key={i.id}
-                    type="button"
-                    onClick={() => add(i)}
-                    className={cn(
-                      "relative flex min-h-20 flex-col justify-between rounded-xl border bg-card p-3 text-left shadow-sm transition active:scale-[0.98]",
-                      n > 0 && "border-primary bg-primary/5 ring-1 ring-primary",
-                    )}
-                  >
-                    <span className="line-clamp-2 text-sm leading-tight font-semibold">{i.name}</span>
-                    <span className="mt-1 text-sm font-bold text-primary">{formatINR(i.price)}</span>
-                    {n > 0 && (
-                      <span className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
-                        {n}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
           ) : (
-            <Card className="gap-0 divide-y overflow-hidden p-0">
+            <>
+              {/* Tiles: always for menus; for products on the web (phones keep the compact list). */}
+              <div className={cn("grid grid-cols-2 gap-2 sm:grid-cols-3 md:gap-3 xl:grid-cols-4 2xl:grid-cols-5", !menu && "hidden md:grid")}>
+                {shown.slice(0, 200).map((i) => {
+                  const n = lines.find((l) => l.inventoryId === i.id)?.quantity ?? 0;
+                  const out = !menu && i.trackStock && i.stock <= 0;
+                  return (
+                    <button
+                      key={i.id}
+                      type="button"
+                      onClick={() => add(i)}
+                      className={cn(
+                        "relative flex min-h-20 flex-col justify-between rounded-xl border bg-card p-3 text-left shadow-sm transition hover:border-primary/50 active:scale-[0.98] md:min-h-32 md:p-4",
+                        n > 0 && "border-primary bg-primary/5 ring-1 ring-primary",
+                      )}
+                    >
+                      <span className="line-clamp-2 pr-6 text-sm leading-tight font-semibold md:text-base">{i.name}</span>
+                      {!menu && (
+                        <span className={cn("mt-1 text-xs", out ? "text-red-600" : "text-muted-foreground")}>
+                          {i.variant ?? i.unit}
+                          {i.trackStock ? ` · ${out ? "out of stock" : `${i.stock} left`}` : ""}
+                        </span>
+                      )}
+                      <span className="mt-1 text-sm font-bold text-primary md:text-base">{formatINR(i.price)}</span>
+                      {n > 0 && (
+                        <span className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
+                          {n}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {shown.length === 0 && <p className="col-span-full p-6 text-center text-sm text-muted-foreground">Nothing matches “{q}”.</p>}
+              </div>
+              {!menu && (
+            <Card className="gap-0 divide-y overflow-hidden p-0 md:hidden">
               {shown.slice(0, 200).map((i) => {
                 const n = lines.find((l) => l.inventoryId === i.id)?.quantity ?? 0;
                 const out = i.trackStock && i.stock <= 0;
@@ -459,12 +473,15 @@ export function Pos({ initial }: { initial: BillingContext }) {
               {shown.length > 200 && <p className="p-3 text-center text-xs text-muted-foreground">Showing 200 of {shown.length}. Search to narrow down.</p>}
               {shown.length === 0 && <p className="p-6 text-center text-sm text-muted-foreground">Nothing matches “{q}”.</p>}
             </Card>
+              )}
+              {shown.length > 200 && <p className="hidden p-3 text-center text-xs text-muted-foreground md:block">Showing 200 of {shown.length}. Search to narrow down.</p>}
+            </>
           )}
         </div>
 
         {/* Cart: side panel on wide screens, bottom bar + sheet on phones */}
         <div className="hidden lg:block">
-          <div className="sticky top-20">{cart}</div>
+          <div className="sticky top-[4.5rem] h-[calc(100dvh-7rem)]">{cart}</div>
         </div>
       </div>
 
@@ -493,7 +510,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
         </DialogContent>
       </Dialog>
 
-      <ChargeDialog key={`c${dialogKey}`} open={charge} onOpenChange={setCharge} subtotal={subtotal} onComplete={complete} />
+      <ChargeDialog key={`c${dialogKey}`} open={charge} onOpenChange={setCharge} subtotal={subtotal} initialDiscount={discount} onComplete={complete} />
       <CustomItemDialog
         key={`i${dialogKey}`}
         open={custom}
@@ -511,16 +528,19 @@ function CartPanel(p: {
   lines: Line[];
   subtotal: number;
   count: number;
+  discount: string;
+  onDiscount: (v: string) => void;
   onQty: (key: string, q: number) => void;
   onClear: () => void;
   onCharge: () => void;
   onCustom: () => void;
 }) {
+  const total = p.subtotal - Math.min(rupeesToPaise(p.discount), p.subtotal);
   return (
-    <Card className="gap-0 overflow-hidden p-0">
-      <div className="flex items-center justify-between border-b px-4 py-3">
-        <p className="flex items-center gap-2 font-semibold">
-          <ShoppingCart className="size-4" /> Bill
+    <Card className="h-full gap-0 overflow-hidden p-0 lg:flex lg:flex-col">
+      <div className="flex items-center justify-between border-b px-4 py-3 lg:py-4">
+        <p className="flex items-center gap-2 font-semibold lg:text-lg lg:font-bold">
+          <ShoppingCart className="size-4 lg:hidden" /> Current bill
         </p>
         <div className="flex gap-1">
           <Button size="sm" variant="ghost" onClick={p.onCustom}>
@@ -534,9 +554,9 @@ function CartPanel(p: {
         </div>
       </div>
       {p.lines.length === 0 ? (
-        <p className="p-6 text-center text-sm text-muted-foreground">Tap items to add them to the bill.</p>
+        <p className="p-6 text-center text-sm text-muted-foreground lg:flex-1 lg:pt-16">Tap items to add them to the bill.</p>
       ) : (
-        <ul className="max-h-[50dvh] divide-y overflow-y-auto lg:max-h-[55vh]">
+        <ul className="max-h-[50dvh] divide-y overflow-y-auto lg:max-h-none lg:min-h-0 lg:flex-1">
           {p.lines.map((l) => (
             <li key={l.key} className="flex items-center gap-2 px-4 py-2">
               <span className="min-w-0 flex-1">
@@ -569,15 +589,35 @@ function CartPanel(p: {
           ))}
         </ul>
       )}
-      <div className="space-y-2 border-t bg-muted/40 p-4">
-        <p className="flex items-baseline justify-between">
-          <span className="text-sm text-muted-foreground">
-            {p.count} item{p.count === 1 ? "" : "s"}
+      <div className="space-y-3 border-t bg-muted/40 p-4">
+        <p className="flex justify-between text-sm">
+          <span className="text-muted-foreground">
+            Subtotal · {p.count} item{p.count === 1 ? "" : "s"}
           </span>
-          <span className="text-2xl font-bold tabular-nums">{formatINR(p.subtotal)}</span>
+          <span className="font-semibold tabular-nums">{formatINR(p.subtotal)}</span>
         </p>
-        <Button size="lg" className="w-full text-base" disabled={!p.lines.length} onClick={p.onCharge}>
-          Charge {formatINR(p.subtotal)}
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <Label htmlFor="cart-disc" className="font-normal text-muted-foreground">
+            Discount
+          </Label>
+          <span className="flex items-center gap-1">
+            ₹
+            <Input
+              id="cart-disc"
+              value={p.discount}
+              onChange={(e) => p.onDiscount(e.target.value.replace(/[^\d.]/g, ""))}
+              inputMode="decimal"
+              placeholder="0"
+              className="h-9 w-28 bg-background text-right"
+            />
+          </span>
+        </div>
+        <p className="flex items-baseline justify-between border-t pt-3">
+          <span className="font-bold">Total</span>
+          <span className="text-2xl font-bold text-primary tabular-nums">{formatINR(total)}</span>
+        </p>
+        <Button size="lg" className="h-12 w-full text-base" disabled={!p.lines.length} onClick={p.onCharge}>
+          Checkout · {formatINR(total)}
         </Button>
       </div>
     </Card>
@@ -588,15 +628,17 @@ function ChargeDialog({
   open,
   onOpenChange,
   subtotal,
+  initialDiscount,
   onComplete,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   subtotal: number;
+  initialDiscount: string;
   onComplete: (p: { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string }) => void;
 }) {
   const [mode, setMode] = useState<Pay>("CASH");
-  const [discount, setDiscount] = useState("");
+  const [discount, setDiscount] = useState(initialDiscount);
   const [cash, setCash] = useState("");
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
