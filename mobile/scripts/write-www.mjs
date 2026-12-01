@@ -35,8 +35,15 @@ const page = (body) => `<!doctype html>
   // These pages are bundled in the app: hide the launch screen ourselves (the website normally does it), or it stays on top.
   try { window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.SplashScreen && Capacitor.Plugins.SplashScreen.hide(); } catch (e) {}
   var START = ${JSON.stringify(start)};
-  var BILLING = ${JSON.stringify(`${server}/shop/billing`)};
-  function retry(){ document.getElementById('msg') && (document.getElementById('msg').textContent = 'Connecting…'); location.replace(START); }
+  var BILLING = ${role === "shop" ? JSON.stringify(`${server}/shop/billing`) : "null"};
+  // Open a live page. In the Partner app this goes through the native DukaanNav plugin: Android only serves the saved
+  // offline billing page for loads the app starts itself, not for navigations started from this bundled page.
+  function go(url) {
+    var nav = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DukaanNav;
+    if (nav && nav.load) nav.load({ url: url }).catch(function () { location.replace(url); });
+    else location.replace(url);
+  }
+  function retry(){ document.getElementById('msg') && (document.getElementById('msg').textContent = 'Connecting…'); go(START); }
 </script>
 </body>
 </html>`;
@@ -48,11 +55,25 @@ writeFileSync("www/index.html", page(`${logo}<h1>${name}</h1><p id="msg">Loading
 // Partner app: counter billing keeps working offline (the billing page is saved on the phone by its service worker).
 const billingButton =
   role === "shop"
-    ? `<button style="background:#fff;color:${color};border:2px solid ${color}" onclick="location.replace(BILLING)">Open billing (works offline)</button>`
+    ? `<button style="background:#fff;color:${color};border:2px solid ${color}" onclick="go(BILLING)">Open billing (works offline)</button>`
     : "";
 writeFileSync(
   "www/offline.html",
   page(`${logo}<h1>You're offline</h1><p id="msg">We couldn't reach ${name}. Check your internet connection and try again.</p><button onclick="retry()">Try again</button>${billingButton}
-<script>window.addEventListener('online', retry);</script>`),
+<script>
+  // Runs after the page's helpers (START, BILLING, retry) are defined further down.
+  window.addEventListener('load', function () {
+    window.addEventListener('online', retry);
+    // The app's first page load happens before the offline helper starts. Retry once shortly after, so shops with
+    // offline billing open straight into it (the helper serves billing without internet); others come back here.
+    try {
+      var last = Number(localStorage.getItem('dx_retry_at') || 0);
+      if (Date.now() - last > 60000) {
+        localStorage.setItem('dx_retry_at', String(Date.now()));
+        setTimeout(function () { go(navigator.onLine === false && BILLING ? BILLING : START); }, 1500);
+      }
+    } catch (e) {}
+  });
+</script>`),
 );
 console.log(`www written for ${role} → ${start}`);

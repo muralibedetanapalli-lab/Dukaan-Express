@@ -51,7 +51,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           </Card>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">Profit here is sales minus recorded expenses (record stock purchases as expenses for a true figure).</p>
+      <p className="text-xs text-muted-foreground">Profit = billing sales minus expenses. Stock bought through Inventory is added to expenses automatically; record rent, salaries and other costs in Expenses.</p>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <Card className="gap-0 overflow-hidden p-0">

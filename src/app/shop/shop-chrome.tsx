@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { Boxes, ClipboardList, IndianRupee, LayoutDashboard, LogOut, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
+import { Boxes, Calculator, ClipboardList, IndianRupee, LayoutDashboard, LogOut, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,9 @@ const ITEMS = {
   orders: { href: "/shop/orders", label: "Orders", icon: ClipboardList },
   billing: { href: "/shop/billing", label: "Billing", icon: Receipt },
   inventory: { href: "/shop/inventory", label: "Inventory", icon: Boxes },
+  // Billing-only shops: their own simple inventory (categories → items) and accounts (expenses, P&L).
+  stock: { href: "/shop/stock", label: "Inventory", icon: Boxes },
+  accounts: { href: "/shop/accounts", label: "Accounts", icon: Calculator },
   bulk: { href: "/shop/bulk", label: "Bulk", icon: Warehouse },
   earnings: { href: "/shop/earnings", label: "Earnings", icon: IndianRupee },
   settings: { href: "/shop/settings", label: "Settings", icon: Settings },
@@ -32,8 +35,8 @@ const ITEMS = {
 /** What the shop panel shows depends on how the shop uses Dukaan: online orders, counter billing or both. */
 const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
   ONLINE: [ITEMS.home, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings, ITEMS.settings],
-  BILLING: [ITEMS.billing, ITEMS.inventory, ITEMS.settings],
-  BOTH: [ITEMS.home, ITEMS.orders, ITEMS.billing, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings, ITEMS.settings],
+  BILLING: [ITEMS.billing, ITEMS.stock, ITEMS.accounts, ITEMS.settings],
+  BOTH: [ITEMS.home, ITEMS.orders, ITEMS.billing, ITEMS.inventory, ITEMS.accounts, ITEMS.bulk, ITEMS.earnings, ITEMS.settings],
 };
 const MOBILE_SLOTS = 6;
 

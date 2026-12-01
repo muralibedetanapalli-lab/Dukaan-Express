@@ -31,7 +31,9 @@ import {
 type Item = BillingContext["catalog"][number];
 type Line = {
   key: string;
+  /** The catalogue item's id (online product, menu item or inventory item, by `source`). */
   inventoryId: string | null;
+  source: "inv" | "menu" | "stock" | null;
   name: string;
   variant: string | null;
   unitPrice: number;
@@ -177,6 +179,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
         {
           key: i.id,
           inventoryId: i.id,
+          source: i.source,
           name: i.name,
           variant: i.variant ?? (menu ? null : i.unit),
           unitPrice: i.price,
@@ -211,7 +214,15 @@ export function Pos({ initial }: { initial: BillingContext }) {
       clientId: newClientId(),
       billedAt: new Date().toISOString(),
       token,
-      items: lines.map((l) => ({ inventoryId: l.inventoryId, name: l.name, variant: l.variant, quantity: l.quantity, unitPrice: l.unitPrice })),
+      items: lines.map((l) => ({
+        inventoryId: l.source === "inv" ? l.inventoryId : null,
+        menuItemId: l.source === "menu" ? l.inventoryId : null,
+        stockItemId: l.source === "stock" ? l.inventoryId : null,
+        name: l.name,
+        variant: l.variant,
+        quantity: l.quantity,
+        unitPrice: l.unitPrice,
+      })),
       discount: p.discount,
       paymentMode: p.paymentMode,
       cashReceived: p.paymentMode === "CASH" ? p.cashReceived : null,
@@ -230,7 +241,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
       ...c,
       catalog: c.catalog.map((i) => {
         const l = lines.find((x) => x.inventoryId === i.id);
-        return l && i.trackStock ? { ...i, stock: Math.max(0, i.stock - Math.round(l.quantity)) } : i;
+        return l && i.trackStock ? { ...i, stock: Math.max(0, i.source === "stock" ? Math.round((i.stock - l.quantity) * 1000) / 1000 : i.stock - Math.round(l.quantity)) } : i;
       }),
     }));
     const r: ReceiptBill = {
@@ -347,7 +358,8 @@ export function Pos({ initial }: { initial: BillingContext }) {
                 autoComplete="off"
               />
             </div>
-            {ctx.cashier.isOwner && (
+            {/* Billing-only kiranas bill from Inventory: items are added there, with a selling price. */}
+            {ctx.cashier.isOwner && !(ctx.shop.mode === "BILLING" && !menu) && (
               <QuickAdd
                 menu={menu}
                 online={online}
@@ -385,7 +397,9 @@ export function Pos({ initial }: { initial: BillingContext }) {
               <ReceiptText className="size-8" />
               {menu
                 ? "No menu items yet. Add your first item with “Add item”."
-                : "No products yet. Add products in Inventory, or use “Custom item” on the bill."}
+                : ctx.shop.mode === "BILLING"
+                  ? "Nothing to bill yet. In Inventory, add a category and items with a selling price, or use “Custom item” on the bill."
+                  : "No products yet. Add products in Inventory, or use “Custom item” on the bill."}
             </Card>
           ) : menu ? (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
@@ -485,7 +499,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
         open={custom}
         onOpenChange={setCustom}
         onAdd={(name, price, quantity) =>
-          setLines((ls) => [...ls, { key: newClientId(), inventoryId: null, name, variant: null, unitPrice: price, quantity, trackStock: false, stock: 0 }])
+          setLines((ls) => [...ls, { key: newClientId(), inventoryId: null, source: null, name, variant: null, unitPrice: price, quantity, trackStock: false, stock: 0 }])
         }
       />
       <ReceiptDialog receipt={receipt} onClose={() => (setReceipt(null), setTimeout(() => searchRef.current?.focus(), 50))} onPrint={print} onShare={share} />

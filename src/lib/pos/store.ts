@@ -12,7 +12,7 @@ export type QueuedBill = {
   clientId: string;
   billedAt: string;
   token: number | null;
-  items: { inventoryId: string | null; name: string; variant: string | null; quantity: number; unitPrice: number }[];
+  items: { inventoryId: string | null; menuItemId?: string | null; stockItemId?: string | null; name: string; variant: string | null; quantity: number; unitPrice: number }[];
   discount: number;
   paymentMode: "CASH" | "UPI" | "CARD" | "OTHER";
   cashReceived: number | null;

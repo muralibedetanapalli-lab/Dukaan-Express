@@ -312,6 +312,9 @@ model Shop {
   bulkPurchases BulkOrder[] @relation("BulkBuyer")
   staff         ShopStaff[]
   bills         Bill[]
+  menuItems     MenuItem[]
+  stockCategories StockCategory[]
+  stockItems    StockItem[]
   expenses      ShopExpense[]
   dayCloses     DayClose[]
   bulkSales     BulkOrder[] @relation("BulkSeller")
@@ -1397,6 +1400,10 @@ model BillItem {
   bill        Bill           @relation(fields: [billId], references: [id], onDelete: Cascade)
   inventoryId String?
   inventory   ShopInventory? @relation(fields: [inventoryId], references: [id], onDelete: SetNull)
+  menuItemId  String?
+  menuItem    MenuItem?      @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  stockItemId String?
+  stockItem   StockItem?     @relation(fields: [stockItemId], references: [id], onDelete: SetNull)
   name        String
   variant     String?
   quantity    Float
@@ -1444,4 +1451,83 @@ model DayClose {
   closedAt     DateTime @default(now())
 
   @@unique([shopId, businessDate])
+}
+
+/// Billing-only restaurants, tiffin centres, cafes: what they sell (separate from the inventory of raw stock).
+model MenuItem {
+  id        String     @id @default(cuid())
+  shopId    String
+  shop      Shop       @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  category  String     @default("Menu")
+  name      String
+  price     Int
+  available Boolean    @default(true)
+  sortOrder Int        @default(0)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  deletedAt DateTime?
+  billItems BillItem[]
+
+  @@index([shopId, deletedAt])
+}
+
+/// Billing-only shops' own inventory: categories they create (Grocery, Vegetables…) holding stock items.
+model StockCategory {
+  id        String      @id @default(cuid())
+  shopId    String
+  shop      Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name      String
+  sortOrder Int         @default(0)
+  createdAt DateTime    @default(now())
+  items     StockItem[]
+
+  @@unique([shopId, name])
+}
+
+model StockItem {
+  id         String          @id @default(cuid())
+  shopId     String
+  shop       Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  categoryId String
+  category   StockCategory   @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  name       String
+  unit       String // kg, g, l, ml, pcs, pack, dozen, box
+  quantity   Float           @default(0)
+  lowStockAt Float?
+  lastCost   Int? // paise per unit, from the last purchase
+  sellPrice  Int? // paise per unit; kiranas bill items that have a price
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+  deletedAt  DateTime?
+  movements  StockMovement[]
+  billItems  BillItem[]
+
+  @@index([shopId, deletedAt])
+}
+
+enum StockMove {
+  PURCHASE
+  USE
+  WASTE
+  ADJUST
+  SALE
+  RETURN
+}
+
+/// History of stock changes. A purchase with a cost also records a ShopExpense ("Stock purchase").
+model StockMovement {
+  id          String    @id @default(cuid())
+  itemId      String
+  item        StockItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  type        StockMove
+  quantity    Float // signed: + in, − out
+  balance     Float // quantity after this change
+  amount      Int? // paise (purchases)
+  note        String?
+  expenseId   String?
+  billId      String?
+  createdById String
+  createdAt   DateTime  @default(now())
+
+  @@index([itemId, createdAt])
 }

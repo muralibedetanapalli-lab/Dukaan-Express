@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import { FileSpreadsheet, Plus } from "lucide-react";
 import { getSessionUser } from "@/server/auth/session";
@@ -15,6 +16,8 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const sp = await searchParams;
   const user = (await getSessionUser())!;
   const { shop } = await activeShopFor(user);
+  // Billing-only shops keep their own inventory (categories → items), separate from the online product list.
+  if (shop.mode === "BILLING") redirect("/shop/stock");
   const filter = (FILTERS as readonly string[]).includes(sp.filter ?? "") ? (sp.filter as (typeof FILTERS)[number]) : "all";
   const page = Math.max(1, Number(sp.page) || 1);
   const res = await listInventory(shop.id, { search: sp.q, filter, page, pageSize: 50 });

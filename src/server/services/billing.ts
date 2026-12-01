@@ -48,7 +48,58 @@ const requireOwner = (user: SessionUser) => {
 
 // ───────────────────────────── Catalogue & context ─────────────────────────────
 
-export async function billingCatalog(shopId: string) {
+export type CatalogSource = "inv" | "menu" | "stock";
+
+/**
+ * What the shop bills from:
+ * - online + billing shops: the shared online product list (stock shared with online orders);
+ * - billing-only restaurants: their menu; billing-only kiranas: their own inventory items that have a price.
+ */
+export async function billingCatalog(shop: { id: string; mode: string; billingStyle: string }) {
+  if (shop.mode === "BILLING" && shop.billingStyle === "MENU") {
+    const menu = await db.menuItem.findMany({ where: { shopId: shop.id, deletedAt: null, available: true }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { name: "asc" }] });
+    return menu.map((m) => ({
+      id: m.id,
+      source: "menu" as CatalogSource,
+      name: m.name,
+      variant: null as string | null,
+      unit: "",
+      category: m.category,
+      categoryOrder: 0,
+      price: m.price,
+      mrp: m.price,
+      stock: 0,
+      trackStock: false,
+      image: null as string | null,
+      barcode: null as string | null,
+      sku: null as string | null,
+    }));
+  }
+  if (shop.mode === "BILLING") {
+    const stock = await db.stockItem.findMany({
+      where: { shopId: shop.id, deletedAt: null, sellPrice: { not: null } },
+      include: { category: { select: { name: true, sortOrder: true } } },
+    });
+    return stock
+      .map((i) => ({
+        id: i.id,
+        source: "stock" as CatalogSource,
+        name: i.name,
+        variant: null as string | null,
+        unit: `per ${i.unit}`,
+        category: i.category.name,
+        categoryOrder: i.category.sortOrder,
+        price: i.sellPrice!,
+        mrp: i.sellPrice!,
+        stock: i.quantity,
+        trackStock: true,
+        image: null as string | null,
+        barcode: null as string | null,
+        sku: null as string | null,
+      }))
+      .sort((a, b) => a.categoryOrder - b.categoryOrder || a.name.localeCompare(b.name));
+  }
+  const shopId = shop.id;
   const items = await db.shopInventory.findMany({
     where: { shopId, deletedAt: null },
     include: {
@@ -59,6 +110,7 @@ export async function billingCatalog(shopId: string) {
   return items
     .map((i) => ({
       id: i.id,
+      source: "inv" as CatalogSource,
       name: i.product.name,
       variant: i.variant?.name ?? null,
       unit: unitLabel(i.product.unit, i.product.unitValue),
@@ -79,7 +131,7 @@ export async function billingContext(user: SessionUser) {
   const shop = await billingShopFor(user);
   const today = istDate();
   const [catalog, lastToken] = await Promise.all([
-    billingCatalog(shop.id),
+    billingCatalog(shop),
     db.bill.aggregate({ where: { shopId: shop.id, businessDate: today }, _max: { token: true } }),
   ]);
   const a = shop.address;
@@ -115,6 +167,8 @@ export const zBill = z.object({
     .array(
       z.object({
         inventoryId: z.string().max(40).nullable().optional(),
+        menuItemId: z.string().max(40).nullable().optional(),
+        stockItemId: z.string().max(40).nullable().optional(),
         name: z.string().trim().min(1).max(120),
         variant: z.string().trim().max(60).nullable().optional(),
         quantity: z.number().positive().max(100_000),
@@ -136,14 +190,16 @@ export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
 export async function syncBills(user: SessionUser, bills: BillInput[]) {
   const shop = await billingShopFor(user);
   const out: { clientId: string; id: string; number: number; duplicate: boolean }[] = [];
-  const ownIds = new Set(
-    (
-      await db.shopInventory.findMany({
-        where: { shopId: shop.id, id: { in: [...new Set(bills.flatMap((b) => b.items.map((i) => i.inventoryId).filter((x): x is string => !!x)))] } },
-        select: { id: true },
-      })
-    ).map((i) => i.id),
-  );
+  // Only the shop's own items can be linked (ids from another shop are dropped; the line still counts as sold).
+  const idsOf = (k: "inventoryId" | "menuItemId" | "stockItemId") => [...new Set(bills.flatMap((b) => b.items.map((i) => i[k]).filter((x): x is string => !!x)))];
+  const [invRows, menuRows, stockRows] = await Promise.all([
+    db.shopInventory.findMany({ where: { shopId: shop.id, id: { in: idsOf("inventoryId") } }, select: { id: true } }),
+    db.menuItem.findMany({ where: { shopId: shop.id, id: { in: idsOf("menuItemId") } }, select: { id: true } }),
+    db.stockItem.findMany({ where: { shopId: shop.id, id: { in: idsOf("stockItemId") } }, select: { id: true } }),
+  ]);
+  const ownIds = new Set(invRows.map((i) => i.id));
+  const ownMenu = new Set(menuRows.map((i) => i.id));
+  const ownStock = new Set(stockRows.map((i) => i.id));
   for (const b of bills) {
     const existing = await db.bill.findUnique({ where: { shopId_clientId: { shopId: shop.id, clientId: b.clientId } }, select: { id: true, number: true } });
     if (existing) {
@@ -152,6 +208,8 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
     }
     const lines = b.items.map((i) => ({
       inventoryId: i.inventoryId && ownIds.has(i.inventoryId) ? i.inventoryId : null,
+      menuItemId: i.menuItemId && ownMenu.has(i.menuItemId) ? i.menuItemId : null,
+      stockItemId: i.stockItemId && ownStock.has(i.stockItemId) ? i.stockItemId : null,
       name: i.name,
       variant: i.variant || null,
       quantity: Math.round(i.quantity * 1000) / 1000,
@@ -189,6 +247,16 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
         });
         // Take sold units off stock (never below zero). Menu items don't track stock.
         for (const l of lines) {
+          if (l.stockItemId) {
+            // Billing-only kiranas: exact quantities (0.5 kg too), with a history entry.
+            const rows = await tx.$queryRaw<{ quantity: number }[]>`UPDATE "StockItem" SET "quantity" = GREATEST(ROUND(("quantity" - ${l.quantity})::numeric, 3), 0), "updatedAt" = NOW() WHERE "id" = ${l.stockItemId} RETURNING "quantity"`;
+            if (rows[0]) {
+              await tx.stockMovement.create({
+                data: { itemId: l.stockItemId, type: "SALE", quantity: -l.quantity, balance: Number(rows[0].quantity), billId: bill.id, note: `Bill ${bill.number}`, createdById: user.id },
+              });
+            }
+            continue;
+          }
           if (!l.inventoryId) continue;
           const units = Math.round(l.quantity);
           if (units <= 0) continue;
@@ -232,6 +300,15 @@ export async function voidBill(user: SessionUser, billId: string, reason: string
     });
     if (r.count !== 1) throw conflict("This bill is already cancelled");
     for (const l of bill.items) {
+      if (l.stockItemId) {
+        const rows = await tx.$queryRaw<{ quantity: number }[]>`UPDATE "StockItem" SET "quantity" = ROUND(("quantity" + ${l.quantity})::numeric, 3), "updatedAt" = NOW() WHERE "id" = ${l.stockItemId} RETURNING "quantity"`;
+        if (rows[0]) {
+          await tx.stockMovement.create({
+            data: { itemId: l.stockItemId, type: "RETURN", quantity: l.quantity, balance: Number(rows[0].quantity), billId: bill.id, note: `Bill ${bill.number} cancelled`, createdById: user.id },
+          });
+        }
+        continue;
+      }
       const units = Math.round(l.quantity);
       if (!l.inventoryId || units <= 0) continue;
       await tx.$executeRaw`UPDATE "ShopInventory" SET "stock" = "stock" + ${units}, "updatedAt" = NOW() WHERE "id" = ${l.inventoryId} AND "trackStock" = true`;
@@ -438,6 +515,13 @@ export async function quickAddItem(user: SessionUser, input: z.infer<typeof zQui
   requireOwner(user);
   const shop = await billingShopFor(user);
   const menu = shop.billingStyle === "MENU";
+  if (shop.mode === "BILLING") {
+    if (!menu) throw badRequest("Add items in Inventory: create a category, then add the item with a selling price");
+    const dup = await db.menuItem.findFirst({ where: { shopId: shop.id, deletedAt: null, name: { equals: input.name, mode: "insensitive" } } });
+    if (dup) throw conflict(`“${dup.name}” is already on your menu`);
+    const m = await db.menuItem.create({ data: { shopId: shop.id, name: input.name, price: input.price, category: "Menu" } });
+    return { id: m.id };
+  }
   const categoryId =
     input.categoryId ||
     shop.categoryId ||

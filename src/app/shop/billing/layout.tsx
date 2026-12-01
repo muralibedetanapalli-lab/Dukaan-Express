@@ -9,8 +9,9 @@ export const dynamic = "force-dynamic";
 
 export default async function BillingLayout({ children }: { children: React.ReactNode }) {
   const user = (await getSessionUser())!;
+  let shop;
   try {
-    await billingShopFor(user);
+    shop = await billingShopFor(user);
   } catch (e) {
     if (e instanceof AppError && (e.status === 403 || e.status === 404)) {
       return (
@@ -25,7 +26,7 @@ export default async function BillingLayout({ children }: { children: React.Reac
   }
   return (
     <div className="space-y-3">
-      <BillingTabs owner={user.role === "SHOP_OWNER"} />
+      <BillingTabs owner={user.role === "SHOP_OWNER"} ownMenu={shop.mode === "BILLING" && shop.billingStyle === "MENU"} />
       {children}
     </div>
   );

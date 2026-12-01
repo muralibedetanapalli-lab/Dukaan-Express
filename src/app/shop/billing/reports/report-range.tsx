@@ -1,12 +1,13 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 export function ReportRange({ from, to, today, presets }: { from: string; to: string; today: string; presets: { week: string; month: string; d30: string } }) {
   const router = useRouter();
-  const go = (f: string, t: string) => router.push(`/shop/billing/reports?from=${f}&to=${t}`);
+  const path = usePathname();
+  const go = (f: string, t: string) => router.push(`${path}?from=${f}&to=${t}`);
   const chips: [string, string, string][] = [
     ["Today", today, today],
     ["7 days", presets.week, today],

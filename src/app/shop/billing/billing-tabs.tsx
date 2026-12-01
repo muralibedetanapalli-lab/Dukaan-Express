@@ -2,25 +2,26 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BarChart3, CalendarCheck, ListOrdered, Printer, ReceiptText, Users, Wallet } from "lucide-react";
+import { CalendarCheck, ListOrdered, Printer, ReceiptText, Users, UtensilsCrossed, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+// who: "all", "owner" (shop owner only) or "cashier" (owners record expenses and see P&L in Accounts instead).
 const TABS = [
-  { href: "/shop/billing", label: "New bill", icon: ReceiptText, owner: false },
-  { href: "/shop/billing/bills", label: "Bills", icon: ListOrdered, owner: false },
-  { href: "/shop/billing/day", label: "Close day", icon: CalendarCheck, owner: false },
-  { href: "/shop/billing/expenses", label: "Expenses", icon: Wallet, owner: false },
-  { href: "/shop/billing/reports", label: "Reports", icon: BarChart3, owner: true },
-  { href: "/shop/billing/staff", label: "Cashiers", icon: Users, owner: true },
-  { href: "/shop/billing/settings", label: "Printer & settings", icon: Printer, owner: false },
-];
+  { href: "/shop/billing", label: "New bill", icon: ReceiptText, who: "all", menuOnly: false },
+  { href: "/shop/billing/menu", label: "Menu", icon: UtensilsCrossed, who: "owner", menuOnly: true },
+  { href: "/shop/billing/bills", label: "Bills", icon: ListOrdered, who: "all", menuOnly: false },
+  { href: "/shop/billing/day", label: "Close day", icon: CalendarCheck, who: "all", menuOnly: false },
+  { href: "/shop/billing/expenses", label: "Expenses", icon: Wallet, who: "cashier", menuOnly: false },
+  { href: "/shop/billing/staff", label: "Cashiers", icon: Users, who: "owner", menuOnly: false },
+  { href: "/shop/billing/settings", label: "Printer & settings", icon: Printer, who: "all", menuOnly: false },
+] as const;
 
-export function BillingTabs({ owner }: { owner: boolean }) {
+export function BillingTabs({ owner, ownMenu }: { owner: boolean; /** billing-only restaurant with its own menu */ ownMenu: boolean }) {
   const path = usePathname();
   return (
     <nav className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none]">
       <div className="flex w-max gap-1.5">
-        {TABS.filter((t) => owner || !t.owner).map((t) => {
+        {TABS.filter((t) => (t.who === "all" || (t.who === "owner") === owner) && (!t.menuOnly || ownMenu)).map((t) => {
           const on = t.href === "/shop/billing" ? path === t.href : path.startsWith(t.href);
           return (
             <Link
