@@ -76,8 +76,12 @@ export function Pos({ initial }: { initial: BillingContext }) {
     setQueue(loadQueue(shopId));
     setOnline(navigator.onLine);
     if ("serviceWorker" in navigator) {
+      // Scope "/shop": the Partner app starts at /shop, so without internet it can open straight into billing.
       navigator.serviceWorker
-        .register("/billing-sw.js", { scope: "/shop/billing" })
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.filter((r) => r.scope.endsWith("/shop/billing")).map((r) => r.unregister())))
+        .catch(() => {})
+        .then(() => navigator.serviceWorker.register("/billing-sw.js", { scope: "/shop" }))
         .then(async (reg) => {
           await navigator.serviceWorker.ready;
           // Cache what this page already loaded, so it opens again without internet.
@@ -451,7 +455,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
       </div>
 
       {lines.length > 0 && (
-        <div className="fixed inset-x-0 bottom-16 z-30 px-4 md:bottom-4 lg:hidden">
+        <div className="fixed inset-x-0 bottom-[calc(4.25rem+var(--sab))] z-30 px-4 md:bottom-4 lg:hidden">
           <button
             type="button"
             onClick={() => setCartOpen(true)}

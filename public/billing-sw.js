@@ -1,6 +1,8 @@
 /*
- * Offline support for counter billing (registered by /shop/billing with scope "/shop/billing").
- * - The billing page itself: network first, falling back to the last copy when there's no internet.
+ * Offline support for counter billing. Registered by the billing page with scope "/shop" (the Partner app starts at /shop).
+ * - Shop pages: always from the network while there is internet. Without internet, the billing page opens from its saved
+ *   copy, and any other shop page (e.g. the app's start page /shop) is sent to billing, so the app opens straight
+ *   into offline billing instead of the "You're offline" screen.
  * - App code and fonts (/_next/static, content-hashed): cache first.
  * Bills made offline are kept by the page in local storage and synced when the internet is back.
  */
@@ -56,19 +58,21 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (req.mode === "navigate" && url.pathname === PAGE) {
+  if (req.mode === "navigate" && (url.pathname === "/shop" || url.pathname.startsWith("/shop/"))) {
+    const billing = url.pathname === PAGE;
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE);
         try {
-          const res = await Promise.race([fetch(req), new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 6000))]);
-          // A redirect means signed out: don't keep that as the billing page.
-          if (res.ok && !res.redirected) cache.put(PAGE, res.clone());
+          const res = await fetch(req);
+          // Keep the latest billing page (a redirect means signed out: don't keep that).
+          if (billing && res.ok && !res.redirected) cache.put(PAGE, res.clone());
           return res;
-        } catch {
-          const hit = await cache.match(PAGE);
-          if (hit) return hit;
-          throw new Error("offline and no saved billing page");
+        } catch (err) {
+          // No internet: open billing from the saved copy.
+          const saved = await cache.match(PAGE);
+          if (!saved) throw err;
+          return billing ? saved : Response.redirect(PAGE, 302);
         }
       })(),
     );

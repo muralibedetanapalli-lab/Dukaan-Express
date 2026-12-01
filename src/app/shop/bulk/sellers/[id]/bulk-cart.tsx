@@ -181,7 +181,7 @@ export function BulkCart({ shop, items, buyerLive }: { shop: Seller; items: Item
       </div>
 
       {lines.length > 0 && (
-        <div className="fixed inset-x-0 bottom-16 z-30 px-4 md:bottom-4">
+        <div className="fixed inset-x-0 bottom-[calc(4.25rem+var(--sab))] z-30 px-4 md:bottom-4">
           <div className="mx-auto flex max-w-5xl items-center gap-3 rounded-2xl bg-slate-900 p-3 pl-4 text-white shadow-2xl">
             <ShoppingCart className="size-5 shrink-0" />
             <div className="min-w-0 flex-1 text-sm">

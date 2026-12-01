@@ -32,7 +32,10 @@ const page = (body) => `<!doctype html>
 </head>
 <body><main>${body}</main>
 <script>
+  // These pages are bundled in the app: hide the launch screen ourselves (the website normally does it), or it stays on top.
+  try { window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.SplashScreen && Capacitor.Plugins.SplashScreen.hide(); } catch (e) {}
   var START = ${JSON.stringify(start)};
+  var BILLING = ${JSON.stringify(`${server}/shop/billing`)};
   function retry(){ document.getElementById('msg') && (document.getElementById('msg').textContent = 'Connecting…'); location.replace(START); }
 </script>
 </body>
@@ -45,7 +48,7 @@ writeFileSync("www/index.html", page(`${logo}<h1>${name}</h1><p id="msg">Loading
 // Partner app: counter billing keeps working offline (the billing page is saved on the phone by its service worker).
 const billingButton =
   role === "shop"
-    ? `<button style="background:#fff;color:${color};border:2px solid ${color}" onclick="location.replace(${JSON.stringify(`${server}/shop/billing`)})">Open billing (works offline)</button>`
+    ? `<button style="background:#fff;color:${color};border:2px solid ${color}" onclick="location.replace(BILLING)">Open billing (works offline)</button>`
     : "";
 writeFileSync(
   "www/offline.html",
