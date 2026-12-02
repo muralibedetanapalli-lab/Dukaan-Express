@@ -15,7 +15,7 @@ export const AGREEMENT_PLACEHOLDERS = {
   shop_name: "Shop name",
   shop_address: "Shop address",
   shop_gstin: "Shop GSTIN",
-  owner_name: "Owner name",
+  owner_name: "Authorised person (the shop owner)",
   owner_email: "Owner email",
   owner_phone: "Owner mobile",
   agreement_no: "Agreement number",
@@ -98,7 +98,7 @@ export function termEnd(start: string, months: number) {
 }
 
 export const DEFAULT_ONLINE_TEMPLATE = `# 1. Parties and purpose
-- This agreement is between {{platform_entity}} ("the Platform"), which operates {{platform_name}}, and {{owner_name}} for the shop "{{shop_name}}" ("the Seller").
+- This agreement is between {{platform_entity}} ("the Platform"), which operates {{platform_name}}, and the shop "{{shop_name}}" ("the Seller"), represented by its owner and authorised person, {{owner_name}}.
 - The Seller lists and sells their goods to customers through {{platform_name}}. The Seller is the seller of record of those goods; the Platform provides the marketplace, payments{{delivery_service}}.
 - {{dealer_clause}}
 
@@ -137,13 +137,13 @@ export const DEFAULT_ONLINE_TEMPLATE = `# 1. Parties and purpose
 
 # 8. General
 - This agreement is in addition to the {{platform_name}} Terms of Use and Seller Terms published at {{legal_url}}, which the Seller also accepts.
-- It is signed electronically: the Seller confirms with a one-time code sent to {{owner_email}}. The date, time and IP address of signing are recorded.
+- It is signed electronically by the authorised person, who confirms with a one-time code sent to {{owner_email}}. The date, time and IP address of signing are recorded.
 - It is governed by Indian law, and the courts at {{jurisdiction}} have jurisdiction.
 - Seller support: {{support_email}}, {{support_phone}}.
 `;
 
 export const DEFAULT_BILLING_TEMPLATE = `# 1. Parties and purpose
-- This agreement is between {{platform_entity}} ("the Platform"), which operates {{platform_name}}, and {{owner_name}} for the shop "{{shop_name}}" ("the Shop").
+- This agreement is between {{platform_entity}} ("the Platform"), which operates {{platform_name}}, and the shop "{{shop_name}}" ("the Shop"), represented by its owner and authorised person, {{owner_name}}.
 - The Platform provides the Shop with {{platform_name}} counter billing: billing and receipts, printing, inventory, expenses and reports, in the Dukaan Partner app and on the web.
 - {{dealer_clause}}
 
@@ -174,7 +174,7 @@ export const DEFAULT_BILLING_TEMPLATE = `# 1. Parties and purpose
 
 # 8. General
 - This agreement is in addition to the {{platform_name}} Terms of Use published at {{legal_url}}, which the Shop also accepts.
-- It is signed electronically: the Shop confirms with a one-time code sent to {{owner_email}}. The date, time and IP address of signing are recorded.
+- It is signed electronically by the authorised person, who confirms with a one-time code sent to {{owner_email}}. The date, time and IP address of signing are recorded.
 - It is governed by Indian law, and the courts at {{jurisdiction}} have jurisdiction.
 - Support: {{support_email}}, {{support_phone}}.
 `;

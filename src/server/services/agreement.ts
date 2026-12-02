@@ -385,7 +385,7 @@ export async function agreementPdf(terms: AgreementTerms, signed: Signed, opts: 
   row("Shop", terms.shop.name);
   row("Address", terms.shop.address);
   if (terms.shop.gstin) row("GSTIN", terms.shop.gstin);
-  row("Owner", terms.owner.name);
+  row("Authorised person", `${terms.owner.name} (shop owner)`);
   row("Email", terms.owner.email);
   if (terms.owner.phone) row("Mobile", terms.owner.phone);
   if (terms.dealer) row("Onboarded by", terms.dealer);
@@ -517,24 +517,30 @@ async function ownerEmailOf(shopId: string) {
 }
 
 /**
- * Prepares a draft agreement for the admin to review (onboarding, owner changes, or "Edit & resend").
- * Nothing is emailed: the admin fills in the details, previews and sends it from the shop page.
- * A draft made while an earlier version is out for signing copies its details; that version stays valid until
- * the new one is sent.
+ * Each shop has one agreement, between the Platform and the shop, signed by its owner as the authorised person.
+ * This puts it in draft for the admin to review (onboarding, owner change, or "Edit & resend"). Nothing is emailed:
+ * the admin fills in the details, previews and sends it from the shop page. If it was already sent but not signed,
+ * that link stops working until the admin sends it again. Same agreement and number throughout.
  */
 export async function prepareAgreement(actor: SessionUser | null, shopId: string) {
   const shop = await ownerEmailOf(shopId);
   if (shop.agreementAcceptedAt) throw conflict("The owner has already signed the agreement for this shop");
   const email = shop.owner?.user.email;
   if (!email) throw badRequest("Assign a shop owner with an email address first");
-  const open = await db.shopAgreement.findFirst({ where: { shopId, status: "DRAFT" }, orderBy: { createdAt: "desc" } });
-  if (open) {
-    if (open.sentTo !== email) await db.shopAgreement.update({ where: { id: open.id }, data: { sentTo: email } });
-    return { status: "DRAFT" as const, number: open.number, sentTo: email, sent: false };
+  const existing = await db.shopAgreement.findFirst({ where: { shopId, status: { not: "ACCEPTED" } }, orderBy: { createdAt: "desc" } });
+  if (existing) {
+    if (existing.status !== "DRAFT" || existing.sentTo !== email) {
+      await db.shopAgreement.update({ where: { id: existing.id }, data: { status: "DRAFT", sentTo: email, tokenHash: null } });
+      // Older copies from before one-agreement-per-shop can't be signed any more.
+      await db.shopAgreement.updateMany({ where: { shopId, status: "PENDING", id: { not: existing.id } }, data: { status: "VOID", tokenHash: null } });
+      await audit(actor ? actorOf(actor) : { id: null, role: "SYSTEM" }, "agreement.draft", "Shop", shopId, {
+        before: { status: existing.status, sentTo: existing.sentTo },
+        after: { number: existing.number, sentTo: email },
+      });
+    }
+    return { status: "DRAFT" as const, number: existing.number, sentTo: email, sent: false };
   }
-  const last = await db.shopAgreement.findFirst({ where: { shopId, details: { not: Prisma.DbNull } }, orderBy: { createdAt: "desc" } });
-  const details = await detailsOf(last?.details);
-  if (!last) details.startDate = istToday();
+  const details = await defaultDetails();
   const number = agreementNumber();
   await db.shopAgreement.create({
     data: { shopId, number, status: "DRAFT", sentTo: email, details: details as unknown as Prisma.InputJsonValue },
@@ -589,7 +595,7 @@ async function emailAgreement(terms: AgreementTerms, token: string) {
 }
 
 /**
- * Admin verified the draft: freeze the terms, void any earlier unsigned version and email the owner.
+ * Admin verified the draft: freeze the terms and email the shop owner a PDF copy and the signing link.
  * Never throws because of email delivery: `sent: false` tells the caller to offer a resend.
  */
 export async function sendAgreement(actor: SessionUser, shopId: string, details?: AgreementDetails) {
@@ -601,7 +607,7 @@ export async function sendAgreement(actor: SessionUser, shopId: string, details?
   const terms = await buildTerms(shopId, d.number, use);
   const token = randomBytes(32).toString("base64url");
   await db.$transaction([
-    db.shopAgreement.updateMany({ where: { shopId, status: "PENDING" }, data: { status: "VOID" } }),
+    db.shopAgreement.updateMany({ where: { shopId, status: "PENDING", id: { not: d.id } }, data: { status: "VOID", tokenHash: null } }),
     db.shopAgreement.update({
       where: { id: d.id },
       data: {
@@ -635,28 +641,13 @@ export async function resendAgreement(actor: SessionUser, shopId: string) {
   const ag = await db.shopAgreement.findFirst({ where: { shopId, status: "PENDING" }, orderBy: { sentAt: "desc" } });
   if (!ag?.terms) throw badRequest("The agreement hasn't been sent yet. The Dukaan Express team reviews it and emails it to the owner.");
   if (ag.sentAt && Date.now() - ag.sentAt.getTime() < 60_000) throw badRequest("The agreement was just sent. Please wait a minute before sending it again.");
-  // A fresh copy with the same terms: the old link then says it was replaced by a newer email.
+  // Same agreement, new link: the previous link stops working.
   const token = randomBytes(32).toString("base64url");
-  const number = agreementNumber();
-  const terms = { ...(ag.terms as unknown as AgreementTerms), number };
-  await db.$transaction([
-    db.shopAgreement.update({ where: { id: ag.id }, data: { status: "VOID" } }),
-    db.shopAgreement.create({
-      data: {
-        shopId,
-        number,
-        status: "PENDING",
-        tokenHash: hashToken(token),
-        sentTo: ag.sentTo,
-        sentAt: new Date(),
-        sentById: ag.sentById,
-        details: ag.details ?? Prisma.DbNull,
-        terms: terms as unknown as Prisma.InputJsonValue,
-      },
-    }),
-  ]);
+  await db.shopAgreement.update({ where: { id: ag.id }, data: { tokenHash: hashToken(token), sentAt: new Date() } });
+  const terms = ag.terms as unknown as AgreementTerms;
+  const number = ag.number;
   const { link, sent } = await emailAgreement(terms, token);
-  await audit(actorOf(actor), "agreement.resend", "Shop", shopId, { after: { number, replaces: ag.number, sentTo: ag.sentTo, sent } });
+  await audit(actorOf(actor), "agreement.resend", "Shop", shopId, { after: { number, sentTo: ag.sentTo, sent } });
   return { status: "PENDING" as const, number, sentTo: ag.sentTo, sent, devLink: exposeLink() ? link : undefined };
 }
 
@@ -858,16 +849,13 @@ export async function agreementPdfFor(actor: SessionUser, shopId: string) {
   return { pdf, filename: pdfName(terms, ag.status === "ACCEPTED") };
 }
 
-/** Summary for admin / dealer / owner screens: the newest agreement (a draft under review counts) and the version out for signing. */
+/** Summary for admin / dealer / owner screens: the shop's agreement. */
 export async function agreementSummary(shopId: string) {
-  const list = await db.shopAgreement.findMany({
+  const ag = await db.shopAgreement.findFirst({
     where: { shopId, status: { in: ["DRAFT", "PENDING", "ACCEPTED"] } },
-    orderBy: { createdAt: "desc" },
-    take: 3,
+    orderBy: [{ acceptedAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
   });
-  const ag = list[0];
   if (!ag) return null;
-  const sent = list.find((x) => x.status === "PENDING" && x.id !== ag.id) ?? null;
   return {
     number: ag.number,
     status: ag.status,
@@ -877,7 +865,5 @@ export async function agreementSummary(shopId: string) {
     acceptedName: ag.acceptedName,
     acceptedIp: ag.acceptedIp,
     details: await detailsOf(ag.details),
-    /** While a revised draft is being prepared, the earlier version the owner can still sign. */
-    previous: sent ? { number: sent.number, sentAt: sent.sentAt } : null,
   };
 }

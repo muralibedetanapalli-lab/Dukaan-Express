@@ -127,13 +127,15 @@ describe("seller agreements", () => {
       where: { shopId },
       data: { sentAt: new Date(Date.now() - 120_000) },
     }); // past the resend cooldown
+    const before = await db.shopAgreement.findFirstOrThrow({ where: { shopId } });
     const again = await resendAgreement(dealer, shopId);
     const fresh = tokenOf(again.devLink);
     expect(fresh).not.toBe(token);
-    expect((await agreementForToken(token)).status).toBe("VOID");
-    await expect(sendAgreementCode(token)).rejects.toMatchObject({
-      status: 400,
-    });
+    // Still the one agreement for the shop; only the link changed.
+    expect(again.number).toBe(before.number);
+    expect(await db.shopAgreement.count({ where: { shopId } })).toBe(1);
+    await expect(agreementForToken(token)).rejects.toMatchObject({ status: 404 });
+    await expect(sendAgreementCode(token)).rejects.toMatchObject({ status: 404 });
     expect((await agreementForToken(fresh)).status).toBe("PENDING");
 
     const other = await createDealer(asUser(f.admin), {
@@ -218,13 +220,15 @@ describe("seller agreements", () => {
       ["Notice period", "60 days"],
     ]);
 
-    // Edit & resend: a new draft copies the details; the sent version stays signable until the new one goes out.
+    // Edit & resend: the same agreement goes back to draft with its details; the emailed link stops working.
     await prepareAgreement(admin, shopId);
     const s1 = (await agreementSummary(shopId))!;
-    expect(s1).toMatchObject({ status: "DRAFT", details: { termMonths: 24, feeAmount: 49_900 }, previous: { number: sent.number } });
-    expect((await agreementForToken(tokenOf(sent.devLink))).status).toBe("PENDING");
+    expect(s1).toMatchObject({ status: "DRAFT", number: sent.number, details: { termMonths: 24, feeAmount: 49_900 } });
+    await expect(agreementForToken(tokenOf(sent.devLink))).rejects.toMatchObject({ status: 404 });
     const again = await sendAgreement(admin, shopId, { ...s1.details, termMonths: 12 });
-    expect((await agreementForToken(tokenOf(sent.devLink))).status).toBe("VOID");
+    expect(again.number).toBe(sent.number);
+    expect(await db.shopAgreement.count({ where: { shopId } })).toBe(1);
+    expect((await agreementForToken(tokenOf(again.devLink))).terms.period?.term).toBe("1 year");
 
     // Billing-only owners get their login once they sign.
     expect((await db.user.findUniqueOrThrow({ where: { email: "ravi@shop.in" } })).welcomeSentAt).toBeNull();

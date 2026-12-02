@@ -34,7 +34,6 @@ export type AgreementInfo = {
   acceptedName: string | null;
   acceptedIp?: string | null;
   details?: AgreementDetails;
-  previous?: { number: string; sentAt: string | Date | null } | null;
 } | null;
 
 type SendResult = { sentTo: string; sent: boolean; devLink?: string };
@@ -96,11 +95,13 @@ export function AgreementCard({
       sentToast(await api<SendResult>(`/agreements/shop/${shopId}`, { method: "POST" }));
       router.refresh();
     });
-  const prepare = () =>
-    run("prepare", async () => {
+  const prepare = (sentAlready = false) => {
+    if (sentAlready && !window.confirm("Edit this agreement? The link already emailed to the owner stops working until you send it again.")) return;
+    return run("prepare", async () => {
       await api(`/admin/shops/${shopId}/agreement`, { body: { action: "prepare" } });
       router.refresh();
     });
+  };
 
   const pill = signed ? (
     <Pill tone="success">Signed</Pill>
@@ -138,7 +139,6 @@ export function AgreementCard({
                 {admin
                   ? `Fill in the details for this shop, check the preview, then send it to ${agreement.sentTo}. Nothing is emailed until you send it.`
                   : "The Dukaan Express team is reviewing the agreement. It's emailed to the owner once verified."}
-                {agreement.previous?.sentAt && ` The version sent on ${when(agreement.previous.sentAt)} can still be signed until this one is sent.`}
               </p>
             ) : agreement ? (
               <p className="break-words text-muted-foreground">
@@ -159,7 +159,7 @@ export function AgreementCard({
             </Button>
           )}
           {admin && agreement?.status === "PENDING" && (
-            <Button size="sm" variant="outline" onClick={prepare} disabled={!!busy}>
+            <Button size="sm" variant="outline" onClick={() => prepare(true)} disabled={!!busy}>
               {busy === "prepare" ? <Loader2 className="size-4 animate-spin" /> : <FilePen className="size-4" />} Edit &amp; resend
             </Button>
           )}
@@ -169,7 +169,7 @@ export function AgreementCard({
             </Button>
           )}
           {admin && !agreement && hasOwner && (
-            <Button size="sm" onClick={prepare} disabled={!!busy}>
+            <Button size="sm" onClick={() => prepare()} disabled={!!busy}>
               {busy === "prepare" ? <Loader2 className="size-4 animate-spin" /> : <FilePen className="size-4" />} Prepare agreement
             </Button>
           )}

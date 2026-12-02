@@ -49,7 +49,8 @@ export default async function AgreementPage({ params }: { params: Promise<{ toke
             <Link2Off className="size-10 text-muted-foreground" />
             <h1 className="text-xl font-bold">This link doesn&apos;t work</h1>
             <p className="max-w-md text-sm text-muted-foreground">
-              Check that you opened the full link from the agreement email, or ask your dealer or the Dukaan Express team to send it again.
+              It may have been replaced by a newer agreement email: please use the latest one. Otherwise check that you opened the full link, or ask your dealer or
+              the Dukaan Express team to send it again.
             </p>
           </Card>
         </Shell>
@@ -108,11 +109,11 @@ export default async function AgreementPage({ params }: { params: Promise<{ toke
             {t.platform.gstin && <p className="text-muted-foreground">GSTIN {t.platform.gstin}</p>}
           </div>
           <div className="space-y-1 text-sm">
-            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Seller</p>
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{t.kind === "BILLING" ? "Shop" : "Seller"}</p>
             <p className="font-semibold">{t.shop.name}</p>
             <p className="text-muted-foreground">{t.shop.address}</p>
             <p className="break-words text-muted-foreground">
-              {t.owner.name} · {t.owner.email}
+              Authorised person: {t.owner.name} · {t.owner.email}
               {t.owner.phone ? ` · ${t.owner.phone}` : ""}
             </p>
             {t.shop.gstin && <p className="text-muted-foreground">GSTIN {t.shop.gstin}</p>}
