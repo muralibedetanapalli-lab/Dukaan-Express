@@ -9,6 +9,7 @@ import type { BillPayment } from "@/generated/prisma/client";
 import { unitLabel } from "@/lib/format";
 import { audit } from "./audit";
 import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
+import { billingScope } from "./branches";
 import { sendWelcome } from "./welcome";
 
 /**
@@ -55,7 +56,7 @@ export type CatalogSource = "inv" | "menu" | "stock";
  * - online + billing shops: the shared online product list (stock shared with online orders);
  * - billing-only restaurants: their menu; billing-only kiranas: their own inventory items that have a price.
  */
-export async function billingCatalog(shop: { id: string; mode: string; billingStyle: string }) {
+export async function billingCatalog(shop: { id: string; mode: string; billingStyle: string }, branchId: string | null = null) {
   if (shop.mode === "BILLING" && shop.billingStyle === "MENU") {
     const menu = await db.menuItem.findMany({ where: { shopId: shop.id, deletedAt: null, available: true }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { name: "asc" }] });
     return menu.map((m) => ({
@@ -77,7 +78,7 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
   }
   if (shop.mode === "BILLING") {
     const stock = await db.stockItem.findMany({
-      where: { shopId: shop.id, deletedAt: null, sellPrice: { not: null } },
+      where: { shopId: shop.id, branchId, deletedAt: null, sellPrice: { not: null } },
       include: { category: { select: { name: true, sortOrder: true } } },
     });
     return stock
@@ -128,25 +129,27 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
 }
 
 export async function billingContext(user: SessionUser) {
-  const shop = await billingShopFor(user);
+  const { shop, branch, branches } = await billingScope(user);
   const today = istDate();
   const [catalog, lastToken] = await Promise.all([
-    billingCatalog(shop),
-    db.bill.aggregate({ where: { shopId: shop.id, businessDate: today }, _max: { token: true } }),
+    billingCatalog(shop, branch.id),
+    db.bill.aggregate({ where: { shopId: shop.id, branchId: branch.id, businessDate: today }, _max: { token: true } }),
   ]);
   const a = shop.address;
   return {
     shop: {
       id: shop.id,
       name: shop.name,
-      phone: shop.contactPhone,
+      phone: branch.phone || shop.contactPhone,
       gstin: shop.gstNumber,
-      address: a ? [a.line1, a.line2, `${a.city} ${a.pincode}`].filter(Boolean).join(", ") : "",
+      address: branch.address || (a ? [a.line1, a.line2, `${a.city} ${a.pincode}`].filter(Boolean).join(", ") : ""),
       style: shop.billingStyle,
       tokensEnabled: shop.tokensEnabled,
       footer: shop.receiptFooter,
       mode: shop.mode,
     },
+    /** Shown when the shop has more than one branch; bills, stock and tokens are per branch. */
+    branch: { id: branch.id, name: branch.name, multi: branches.length > 1 },
     cashier: { id: user.id, name: user.name ?? "Cashier", isOwner: user.role === "SHOP_OWNER" },
     today,
     lastToken: lastToken._max.token ?? 0,
@@ -161,6 +164,8 @@ const PAYMENTS = ["CASH", "UPI", "CARD", "OTHER"] as const;
 
 export const zBill = z.object({
   clientId: z.string().min(8).max(64),
+  /** Branch the bill was made at (sent by the device, so offline bills land where they were made). */
+  branchId: z.string().max(40).nullable().optional(),
   billedAt: z.coerce.date(),
   token: z.number().int().min(1).max(100_000).nullable().optional(),
   items: z
@@ -188,28 +193,32 @@ export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
 
 /** Save bills made on the device (idempotent by clientId). Returns the server number for each. */
 export async function syncBills(user: SessionUser, bills: BillInput[]) {
-  const shop = await billingShopFor(user);
+  const { shop, branch, branches } = await billingScope(user);
   const out: { clientId: string; id: string; number: number; duplicate: boolean }[] = [];
+  // A bill keeps the branch it was made at; an unknown or closed branch, or no branch sent (older app), means the current one.
+  const branchOfBill = (b: BillInput) => (b.branchId !== undefined && branches.some((x) => x.id === b.branchId) ? b.branchId : branch.id);
   // Only the shop's own items can be linked (ids from another shop are dropped; the line still counts as sold).
   const idsOf = (k: "inventoryId" | "menuItemId" | "stockItemId") => [...new Set(bills.flatMap((b) => b.items.map((i) => i[k]).filter((x): x is string => !!x)))];
   const [invRows, menuRows, stockRows] = await Promise.all([
     db.shopInventory.findMany({ where: { shopId: shop.id, id: { in: idsOf("inventoryId") } }, select: { id: true } }),
     db.menuItem.findMany({ where: { shopId: shop.id, id: { in: idsOf("menuItemId") } }, select: { id: true } }),
-    db.stockItem.findMany({ where: { shopId: shop.id, id: { in: idsOf("stockItemId") } }, select: { id: true } }),
+    db.stockItem.findMany({ where: { shopId: shop.id, id: { in: idsOf("stockItemId") } }, select: { id: true, branchId: true } }),
   ]);
   const ownIds = new Set(invRows.map((i) => i.id));
   const ownMenu = new Set(menuRows.map((i) => i.id));
-  const ownStock = new Set(stockRows.map((i) => i.id));
+  const stockBranch = new Map(stockRows.map((i) => [i.id, i.branchId]));
   for (const b of bills) {
     const existing = await db.bill.findUnique({ where: { shopId_clientId: { shopId: shop.id, clientId: b.clientId } }, select: { id: true, number: true } });
     if (existing) {
       out.push({ clientId: b.clientId, ...existing, duplicate: true });
       continue;
     }
+    const billBranch = branchOfBill(b);
     const lines = b.items.map((i) => ({
       inventoryId: i.inventoryId && ownIds.has(i.inventoryId) ? i.inventoryId : null,
       menuItemId: i.menuItemId && ownMenu.has(i.menuItemId) ? i.menuItemId : null,
-      stockItemId: i.stockItemId && ownStock.has(i.stockItemId) ? i.stockItemId : null,
+      // Stock comes off the branch's own items only.
+      stockItemId: i.stockItemId && stockBranch.has(i.stockItemId) && stockBranch.get(i.stockItemId) === billBranch ? i.stockItemId : null,
       name: i.name,
       variant: i.variant || null,
       quantity: Math.round(i.quantity * 1000) / 1000,
@@ -226,6 +235,7 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
         const bill = await tx.bill.create({
           data: {
             shopId: shop.id,
+            branchId: billBranch,
             number: seq.billSeq,
             clientId: b.clientId,
             token: shop.tokensEnabled ? (b.token ?? null) : null,
@@ -281,9 +291,9 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
 }
 
 export async function listBills(user: SessionUser, date: string) {
-  const shop = await billingShopFor(user);
+  const { shop, branchId } = await billingScope(user);
   if (!isDay(date)) throw badRequest("Invalid date");
-  return db.bill.findMany({ where: { shopId: shop.id, businessDate: date }, include: { items: true }, orderBy: { number: "desc" }, take: 500 });
+  return db.bill.findMany({ where: { shopId: shop.id, branchId, businessDate: date }, include: { items: true }, orderBy: { number: "desc" }, take: 500 });
 }
 
 /** Owner cancels a bill (wrong entry): it no longer counts in sales, and stock goes back. */
@@ -320,17 +330,19 @@ export async function voidBill(user: SessionUser, billId: string, reason: string
 
 // ───────────────────────────── Day summary & close ─────────────────────────────
 
-export async function daySummary(shopId: string, date: string) {
+/** One day at one branch (branchId null = main branch), or at all branches together (branchId undefined). */
+export async function daySummary(shopId: string, date: string, branchId?: string | null) {
   if (!isDay(date)) throw badRequest("Invalid date");
+  const br = branchId === undefined ? {} : { branchId };
   const [byMode, voided, expenses, cashExpenses, closed, items] = await Promise.all([
-    db.bill.groupBy({ by: ["paymentMode"], where: { shopId, businessDate: date, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
-    db.bill.count({ where: { shopId, businessDate: date, status: "VOID" } }),
-    db.shopExpense.aggregate({ where: { shopId, date, deletedAt: null }, _sum: { amount: true } }),
-    db.shopExpense.aggregate({ where: { shopId, date, deletedAt: null, paymentMode: "CASH" }, _sum: { amount: true } }),
-    db.dayClose.findUnique({ where: { shopId_businessDate: { shopId, businessDate: date } } }),
+    db.bill.groupBy({ by: ["paymentMode"], where: { shopId, ...br, businessDate: date, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
+    db.bill.count({ where: { shopId, ...br, businessDate: date, status: "VOID" } }),
+    db.shopExpense.aggregate({ where: { shopId, ...br, date, deletedAt: null }, _sum: { amount: true } }),
+    db.shopExpense.aggregate({ where: { shopId, ...br, date, deletedAt: null, paymentMode: "CASH" }, _sum: { amount: true } }),
+    branchId === undefined ? null : db.dayClose.findUnique({ where: { shopId_branchKey_businessDate: { shopId, branchKey: branchId ?? "", businessDate: date } } }),
     db.billItem.groupBy({
       by: ["name"],
-      where: { bill: { shopId, businessDate: date, status: "PAID" } },
+      where: { bill: { shopId, ...br, businessDate: date, status: "PAID" } },
       _sum: { quantity: true, lineTotal: true },
       orderBy: { _sum: { lineTotal: "desc" } },
       take: 10,
@@ -367,9 +379,9 @@ export const zCloseDay = z.object({
 
 /** Close (or re-close) a day: freezes the totals as they are now, with the cash counted in the drawer. */
 export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDay>) {
-  const shop = await billingShopFor(user);
+  const { shop, branch, branchId } = await billingScope(user);
   if (input.date > istDate()) throw badRequest("You can't close a future day");
-  const s = await daySummary(shop.id, input.date);
+  const s = await daySummary(shop.id, input.date, branchId);
   const data = {
     billCount: s.billCount,
     sales: s.sales,
@@ -386,11 +398,11 @@ export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDa
     closedAt: new Date(),
   };
   const row = await db.dayClose.upsert({
-    where: { shopId_businessDate: { shopId: shop.id, businessDate: input.date } },
-    create: { shopId: shop.id, businessDate: input.date, ...data },
+    where: { shopId_branchKey_businessDate: { shopId: shop.id, branchKey: branchId ?? "", businessDate: input.date } },
+    create: { shopId: shop.id, branchKey: branchId ?? "", businessDate: input.date, ...data },
     update: data,
   });
-  await audit(actorOf(user), "billing.close_day", "Shop", shop.id, { after: { date: input.date, sales: s.sales, countedCash: input.countedCash } });
+  await audit(actorOf(user), "billing.close_day", "Shop", shop.id, { after: { date: input.date, branch: branch.name, sales: s.sales, countedCash: input.countedCash } });
   return row;
 }
 
@@ -407,9 +419,9 @@ export const zExpense = z.object({
 });
 
 export async function addExpense(user: SessionUser, input: z.infer<typeof zExpense>) {
-  const shop = await billingShopFor(user);
+  const { shop, branchId } = await billingScope(user);
   if (input.date > istDate()) throw badRequest("Expense date can't be in the future");
-  const e = await db.shopExpense.create({ data: { shopId: shop.id, ...input, note: input.note || null, createdById: user.id } });
+  const e = await db.shopExpense.create({ data: { shopId: shop.id, branchId, ...input, note: input.note || null, createdById: user.id } });
   await audit(actorOf(user), "billing.expense_add", "ShopExpense", e.id, { after: input });
   return e;
 }
@@ -425,33 +437,35 @@ export async function deleteExpense(user: SessionUser, id: string) {
 
 // ───────────────────────────── Reports ─────────────────────────────
 
-export async function billingReport(shopId: string, from: string, to: string) {
+/** Sales, expenses and profit for one branch (null = main), or the whole shop (branchId undefined). */
+export async function billingReport(shopId: string, from: string, to: string, branchId?: string | null) {
   if (!isDay(from) || !isDay(to) || from > to) throw badRequest("Choose a valid date range");
   const range = { gte: from, lte: to };
+  const br = branchId === undefined ? {} : { branchId };
   const [days, byMode, expenses, expByCat, items, bills] = await Promise.all([
     db.bill.groupBy({
       by: ["businessDate"],
-      where: { shopId, businessDate: range, status: "PAID" },
+      where: { shopId, ...br, businessDate: range, status: "PAID" },
       _sum: { total: true },
       _count: true,
       orderBy: { businessDate: "asc" },
     }),
-    db.bill.groupBy({ by: ["paymentMode"], where: { shopId, businessDate: range, status: "PAID" }, _sum: { total: true }, _count: true }),
-    db.shopExpense.groupBy({ by: ["date"], where: { shopId, date: range, deletedAt: null }, _sum: { amount: true } }),
+    db.bill.groupBy({ by: ["paymentMode"], where: { shopId, ...br, businessDate: range, status: "PAID" }, _sum: { total: true }, _count: true }),
+    db.shopExpense.groupBy({ by: ["date"], where: { shopId, ...br, date: range, deletedAt: null }, _sum: { amount: true } }),
     db.shopExpense.groupBy({
       by: ["category"],
-      where: { shopId, date: range, deletedAt: null },
+      where: { shopId, ...br, date: range, deletedAt: null },
       _sum: { amount: true },
       orderBy: { _sum: { amount: "desc" } },
     }),
     db.billItem.groupBy({
       by: ["name"],
-      where: { bill: { shopId, businessDate: range, status: "PAID" } },
+      where: { bill: { shopId, ...br, businessDate: range, status: "PAID" } },
       _sum: { quantity: true, lineTotal: true },
       orderBy: { _sum: { lineTotal: "desc" } },
       take: 20,
     }),
-    db.bill.aggregate({ where: { shopId, businessDate: range, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
+    db.bill.aggregate({ where: { shopId, ...br, businessDate: range, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
   ]);
   const expByDay = new Map(expenses.map((e) => [e.date, e._sum.amount ?? 0]));
   const allDays = [...new Set([...days.map((d) => d.businessDate), ...expenses.map((e) => e.date)])].sort();
@@ -551,22 +565,29 @@ export const zCashier = z.object({
   email: z.email().transform((e) => e.toLowerCase()),
   phone: zPhone.optional().nullable(),
   password: z.string().max(100).optional().nullable(),
+  /** Branch they bill at ("main" or a branch id); the owner's current branch if left out. */
+  branch: z.string().max(40).optional().nullable(),
 });
 
 export async function listCashiers(user: SessionUser) {
   requireOwner(user);
-  const shop = await billingShopFor(user);
+  const { shop, branches } = await billingScope(user);
   const rows = await db.shopStaff.findMany({
     where: { shopId: shop.id, user: { deletedAt: null } },
     include: { user: { select: { id: true, name: true, email: true, phone: true, status: true, lastLoginAt: true } } },
     orderBy: { createdAt: "asc" },
   });
-  return rows.map((r) => r.user);
+  return rows.map((r) => {
+    const b = branches.find((x) => x.id === r.branchId) ?? branches[0];
+    return { ...r.user, branch: b.key, branchName: b.name };
+  });
 }
 
 export async function createCashier(user: SessionUser, input: z.infer<typeof zCashier>) {
   requireOwner(user);
-  const shop = await billingShopFor(user);
+  const { shop, branch, branches } = await billingScope(user);
+  const at = input.branch ? branches.find((b) => b.key === input.branch) : branch;
+  if (!at) throw notFound("Branch");
   const password = input.password || temporaryPassword();
   if (!passwordPolicy.test(password)) throw badRequest(passwordPolicy.message);
   const clash = await db.user.findFirst({ where: { OR: [{ email: input.email }, ...(input.phone ? [{ phone: input.phone }] : [])] } });
@@ -578,10 +599,10 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
       email: input.email,
       phone: input.phone || null,
       passwordHash: await hashPassword(password),
-      shopStaff: { create: { shopId: shop.id, createdById: user.id } },
+      shopStaff: { create: { shopId: shop.id, branchId: at.id, createdById: user.id } },
     },
   });
-  await audit(actorOf(user), "cashier.create", "User", u.id, { after: { name: input.name, email: input.email, shopId: shop.id } });
+  await audit(actorOf(user), "cashier.create", "User", u.id, { after: { name: input.name, email: input.email, shopId: shop.id, branch: at.name } });
   await sendWelcome(u.id, password);
   return { id: u.id, temporaryPassword: input.password ? null : password };
 }

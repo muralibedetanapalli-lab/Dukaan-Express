@@ -233,7 +233,7 @@ export function StockClient({ owner, kirana, units, categories }: { owner: boole
               {history.rows.map((r) => (
                 <li key={r.id} className="flex items-center gap-2 py-2">
                   <span className="min-w-0 flex-1">
-                    <span className="font-medium">{{ PURCHASE: "Bought", USE: "Used", WASTE: "Wasted", ADJUST: "Counted", SALE: "Sold", RETURN: "Bill cancelled" }[r.type] ?? r.type}</span>
+                    <span className="font-medium">{{ PURCHASE: "Bought", USE: "Used", WASTE: "Wasted", ADJUST: "Counted", SALE: "Sold", RETURN: "Bill cancelled", TRANSFER_OUT: "Sent", TRANSFER_IN: "Received" }[r.type] ?? r.type}</span>
                     <span className="block truncate text-xs text-muted-foreground">
                       {new Date(r.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}
                       {r.note ? ` · ${r.note}` : ""}

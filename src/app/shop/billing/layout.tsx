@@ -1,6 +1,7 @@
 import { Receipt } from "lucide-react";
 import { getSessionUser } from "@/server/auth/session";
 import { billingShopFor } from "@/server/services/billing";
+import { branchesOf } from "@/server/services/branches";
 import { AppError } from "@/server/errors";
 import { EmptyState } from "@/components/shared/misc";
 import { BillingTabs } from "./billing-tabs";
@@ -26,7 +27,11 @@ export default async function BillingLayout({ children }: { children: React.Reac
   }
   return (
     <div className="space-y-3">
-      <BillingTabs owner={user.role === "SHOP_OWNER"} ownMenu={shop.mode === "BILLING" && shop.billingStyle === "MENU"} />
+      <BillingTabs
+        owner={user.role === "SHOP_OWNER"}
+        ownMenu={shop.mode === "BILLING" && shop.billingStyle === "MENU"}
+        transfers={(await branchesOf(shop)).length > 1}
+      />
       {children}
     </div>
   );

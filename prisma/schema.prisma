@@ -253,71 +253,76 @@ model DeviceToken {
 // ───────────────────────────── Shops ─────────────────────────────
 
 model Shop {
-  id               String         @id @default(cuid())
-  name             String
-  slug             String         @unique
-  description      String?
-  ownerId          String?
-  owner            ShopOwner?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
-  categoryId       String?
-  category         Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  contactPhone     String
-  contactEmail     String?
-  gstNumber        String?
-  logoUrl          String?
-  coverUrl         String?
-  approvalStatus   ApprovalStatus @default(PENDING)
-  rejectionReason  String?
-  isActive         Boolean        @default(false)
-  acceptingOrders  Boolean        @default(true)
-  deliveryRadiusKm Float          @default(5)
-  commissionBps    Int? // null → platform default
-  avgPrepMinutes   Int            @default(10)
-  rating           Float          @default(0)
-  ratingCount      Int            @default(0)
-  deliveryMode     DeliveryMode   @default(RIDER)
-  dealerId         String? // regional dealer who onboarded / manages this shop
-  dealer           Dealer?        @relation(fields: [dealerId], references: [id], onDelete: SetNull)
+  id                  String         @id @default(cuid())
+  name                String
+  slug                String         @unique
+  description         String?
+  ownerId             String?
+  owner               ShopOwner?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  categoryId          String?
+  category            Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  contactPhone        String
+  contactEmail        String?
+  gstNumber           String?
+  logoUrl             String?
+  coverUrl            String?
+  approvalStatus      ApprovalStatus @default(PENDING)
+  rejectionReason     String?
+  isActive            Boolean        @default(false)
+  acceptingOrders     Boolean        @default(true)
+  deliveryRadiusKm    Float          @default(5)
+  commissionBps       Int? // null → platform default
+  avgPrepMinutes      Int            @default(10)
+  rating              Float          @default(0)
+  ratingCount         Int            @default(0)
+  deliveryMode        DeliveryMode   @default(RIDER)
+  dealerId            String? // regional dealer who onboarded / manages this shop
+  dealer              Dealer?        @relation(fields: [dealerId], references: [id], onDelete: SetNull)
   agreementAcceptedAt DateTime? // seller agreement signed (email OTP); the shop can't go live before
   /// Wholesale (B2B): this shop sells in bulk to other shops.
-  sellsBulk         Boolean @default(false)
-  bulkMinOrder      Int     @default(0) // paise; minimum bulk order value
-  bulkDelivers      Boolean @default(true) // seller delivers bulk orders
-  bulkDeliveryFee   Int     @default(0) // paise; flat fee for seller delivery
-  bulkPickup        Boolean @default(true) // buyer may collect from the shop
-  bulkPayOnDelivery Boolean @default(true) // buyer may pay the seller on delivery / pickup
+  sellsBulk           Boolean        @default(false)
+  bulkMinOrder        Int            @default(0) // paise; minimum bulk order value
+  bulkDelivers        Boolean        @default(true) // seller delivers bulk orders
+  bulkDeliveryFee     Int            @default(0) // paise; flat fee for seller delivery
+  bulkPickup          Boolean        @default(true) // buyer may collect from the shop
+  bulkPayOnDelivery   Boolean        @default(true) // buyer may pay the seller on delivery / pickup
   /// What the shop uses Dukaan for: online orders, counter billing (POS) or both.
-  mode              ShopMode     @default(ONLINE)
-  billingStyle      BillingStyle @default(PRODUCTS) // PRODUCTS: kirana product list · MENU: restaurant-style menu
-  billSeq           Int          @default(0) // last bill number issued
-  tokensEnabled     Boolean      @default(true) // print a daily token number on each bill
-  receiptFooter     String?
-  createdAt        DateTime       @default(now())
-  updatedAt        DateTime       @updatedAt
-  deletedAt        DateTime?
+  mode                ShopMode       @default(ONLINE)
+  billingStyle        BillingStyle   @default(PRODUCTS) // PRODUCTS: kirana product list · MENU: restaurant-style menu
+  billSeq             Int            @default(0) // last bill number issued
+  tokensEnabled       Boolean        @default(true) // print a daily token number on each bill
+  receiptFooter       String?
+  /// Billing-only shops with more than one branch: the first branch's name (rows with no branchId belong to it).
+  mainBranchName      String         @default("Main branch")
+  transferSeq         Int            @default(0) // last stock transfer number issued
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  deletedAt           DateTime?
 
-  address     ShopAddress?
-  hours       ShopOperatingHours[]
-  images      ShopImage[]
-  inventory   ShopInventory[]
-  orders      Order[]
-  commissions Commission[]
-  settlements ShopSettlement[]
-  bankAccount ShopBankAccount?
-  badges      Badge[]
-  reviews     Review[]
-  coupons     Coupon[]
-  cartItems   CartItem[]
-  agreements  ShopAgreement[]
-  bulkPurchases BulkOrder[] @relation("BulkBuyer")
-  staff         ShopStaff[]
-  bills         Bill[]
-  menuItems     MenuItem[]
+  address         ShopAddress?
+  hours           ShopOperatingHours[]
+  images          ShopImage[]
+  inventory       ShopInventory[]
+  orders          Order[]
+  commissions     Commission[]
+  settlements     ShopSettlement[]
+  bankAccount     ShopBankAccount?
+  badges          Badge[]
+  reviews         Review[]
+  coupons         Coupon[]
+  cartItems       CartItem[]
+  agreements      ShopAgreement[]
+  bulkPurchases   BulkOrder[]          @relation("BulkBuyer")
+  staff           ShopStaff[]
+  bills           Bill[]
+  menuItems       MenuItem[]
   stockCategories StockCategory[]
-  stockItems    StockItem[]
-  expenses      ShopExpense[]
-  dayCloses     DayClose[]
-  bulkSales     BulkOrder[] @relation("BulkSeller")
+  stockItems      StockItem[]
+  expenses        ShopExpense[]
+  dayCloses       DayClose[]
+  bulkSales       BulkOrder[]          @relation("BulkSeller")
+  branches        ShopBranch[]
+  stockTransfers  StockTransfer[]
 
   @@index([approvalStatus, isActive])
   @@index([ownerId])
@@ -899,21 +904,21 @@ model Notification {
 }
 
 model Review {
-  id         String   @id @default(cuid())
-  orderId    String   @unique
-  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  customerId String
-  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  shopId     String
-  shop       Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  rating     Int
-  comment    String?
+  id           String   @id @default(cuid())
+  orderId      String   @unique
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customerId   String
+  customer     Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  shopId       String
+  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  rating       Int
+  comment      String?
   /// The customer's rating of the Dukaan rider who delivered the order (rider deliveries only).
-  riderId       String?
-  rider         Rider?   @relation(fields: [riderId], references: [id], onDelete: SetNull)
-  riderRating   Int?
-  riderComment  String?
-  createdAt  DateTime @default(now())
+  riderId      String?
+  rider        Rider?   @relation(fields: [riderId], references: [id], onDelete: SetNull)
+  riderRating  Int?
+  riderComment String?
+  createdAt    DateTime @default(now())
 
   @@index([shopId])
   @@index([riderId, createdAt])
@@ -1343,13 +1348,15 @@ enum BillingStyle {
 
 /// A cashier: billing-only login for one shop.
 model ShopStaff {
-  id          String   @id @default(cuid())
-  userId      String   @unique
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id          String      @id @default(cuid())
+  userId      String      @unique
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   shopId      String
-  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shop        Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId    String? // the branch they bill at; null = the main branch
+  branch      ShopBranch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
   createdById String?
-  createdAt   DateTime @default(now())
+  createdAt   DateTime    @default(now())
 
   @@index([shopId])
 }
@@ -1371,6 +1378,8 @@ model Bill {
   id            String      @id @default(cuid())
   shopId        String
   shop          Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId      String? // branch; null = the main branch
+  branch        ShopBranch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
   number        Int // per-shop running number, assigned when it reaches the server
   clientId      String // generated on the device
   token         Int? // daily token number shown to the customer
@@ -1396,6 +1405,7 @@ model Bill {
   @@unique([shopId, clientId])
   @@unique([shopId, number])
   @@index([shopId, businessDate])
+  @@index([branchId, businessDate])
 }
 
 model BillItem {
@@ -1419,16 +1429,18 @@ model BillItem {
 }
 
 model ShopExpense {
-  id          String    @id @default(cuid())
+  id          String      @id @default(cuid())
   shopId      String
-  shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shop        Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId    String? // branch; null = the main branch
+  branch      ShopBranch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
   date        String // YYYY-MM-DD
   category    String
   amount      Int
   paymentMode BillPayment @default(CASH)
   note        String?
   createdById String
-  createdAt   DateTime  @default(now())
+  createdAt   DateTime    @default(now())
   deletedAt   DateTime?
 
   @@index([shopId, date])
@@ -1439,6 +1451,7 @@ model DayClose {
   id           String   @id @default(cuid())
   shopId       String
   shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchKey    String   @default("") // branch id; "" = the main branch
   businessDate String
   billCount    Int
   sales        Int
@@ -1454,7 +1467,7 @@ model DayClose {
   closedById   String
   closedAt     DateTime @default(now())
 
-  @@unique([shopId, businessDate])
+  @@unique([shopId, branchKey, businessDate])
 }
 
 /// Billing-only restaurants, tiffin centres, cafes: what they sell (separate from the inventory of raw stock).
@@ -1489,24 +1502,29 @@ model StockCategory {
 }
 
 model StockItem {
-  id         String          @id @default(cuid())
-  shopId     String
-  shop       Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  categoryId String
-  category   StockCategory   @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  name       String
-  unit       String // kg, g, l, ml, pcs, pack, dozen, box
-  quantity   Float           @default(0)
-  lowStockAt Float?
-  lastCost   Int? // paise per unit, from the last purchase
-  sellPrice  Int? // paise per unit; kiranas bill items that have a price
-  createdAt  DateTime        @default(now())
-  updatedAt  DateTime        @updatedAt
-  deletedAt  DateTime?
-  movements  StockMovement[]
-  billItems  BillItem[]
+  id            String              @id @default(cuid())
+  shopId        String
+  shop          Shop                @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId      String? // branch holding this stock; null = the main branch
+  branch        ShopBranch?         @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  categoryId    String
+  category      StockCategory       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  name          String
+  unit          String // kg, g, l, ml, pcs, pack, dozen, box
+  quantity      Float               @default(0)
+  lowStockAt    Float?
+  lastCost      Int? // paise per unit, from the last purchase
+  sellPrice     Int? // paise per unit; kiranas bill items that have a price
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  deletedAt     DateTime?
+  movements     StockMovement[]
+  billItems     BillItem[]
+  transferLines StockTransferItem[] @relation("TransferFrom")
+  receivedLines StockTransferItem[] @relation("TransferTo")
 
   @@index([shopId, deletedAt])
+  @@index([branchId])
 }
 
 enum StockMove {
@@ -1516,6 +1534,8 @@ enum StockMove {
   ADJUST
   SALE
   RETURN
+  TRANSFER_OUT
+  TRANSFER_IN
 }
 
 /// History of stock changes. A purchase with a cost also records a ShopExpense ("Stock purchase").
@@ -1530,8 +1550,78 @@ model StockMovement {
   note        String?
   expenseId   String?
   billId      String?
+  transferId  String?
   createdById String
   createdAt   DateTime  @default(now())
 
   @@index([itemId, createdAt])
+}
+
+/// A branch of a billing-only shop. The shop's first branch has no row: data with no branchId belongs to it (Shop.mainBranchName).
+model ShopBranch {
+  id        String    @id @default(cuid())
+  shopId    String
+  shop      Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name      String
+  address   String?
+  phone     String?
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
+
+  staff        ShopStaff[]
+  bills        Bill[]
+  expenses     ShopExpense[]
+  stockItems   StockItem[]
+  transfersOut StockTransfer[] @relation("TransferFromBranch")
+  transfersIn  StockTransfer[] @relation("TransferToBranch")
+
+  @@index([shopId, deletedAt])
+}
+
+enum TransferStatus {
+  SENT // left the sending branch, on the way
+  RECEIVED // the receiving branch confirmed what arrived
+  CANCELLED // called back before it was received; stock went back
+}
+
+/// Stock sent from one branch to another. Stock leaves the sender when sent and reaches the receiver when received.
+model StockTransfer {
+  id             String              @id @default(cuid())
+  shopId         String
+  shop           Shop                @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  number         Int
+  fromBranchId   String? // null = the main branch
+  fromBranch     ShopBranch?         @relation("TransferFromBranch", fields: [fromBranchId], references: [id], onDelete: Cascade)
+  toBranchId     String?
+  toBranch       ShopBranch?         @relation("TransferToBranch", fields: [toBranchId], references: [id], onDelete: Cascade)
+  status         TransferStatus      @default(SENT)
+  note           String?
+  sentById       String
+  sentByName     String?
+  sentAt         DateTime            @default(now())
+  receivedById   String?
+  receivedByName String?
+  receivedAt     DateTime?
+  receiveNote    String?
+  cancelledAt    DateTime?
+  items          StockTransferItem[]
+
+  @@unique([shopId, number])
+  @@index([shopId, status])
+}
+
+model StockTransferItem {
+  id               String        @id @default(cuid())
+  transferId       String
+  transfer         StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  fromItemId       String
+  fromItem         StockItem     @relation("TransferFrom", fields: [fromItemId], references: [id], onDelete: Cascade)
+  toItemId         String?
+  toItem           StockItem?    @relation("TransferTo", fields: [toItemId], references: [id], onDelete: SetNull)
+  name             String
+  unit             String
+  quantitySent     Float
+  quantityReceived Float? // less than sent = short / damaged on the way
+
+  @@index([transferId])
 }

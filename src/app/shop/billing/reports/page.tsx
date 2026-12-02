@@ -2,7 +2,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Download } from "lucide-react";
 import { getSessionUser } from "@/server/auth/session";
-import { billingReport, billingShopFor, istDate, istDaysAgo } from "@/server/services/billing";
+import { billingReport, istDate, istDaysAgo } from "@/server/services/billing";
+import { billingScope } from "@/server/services/branches";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { formatINR } from "@/lib/money";
@@ -14,22 +15,33 @@ export const dynamic = "force-dynamic";
 
 const isDay = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
-export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string }> }) {
+export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; branch?: string }> }) {
   const sp = await searchParams;
   const user = (await getSessionUser())!;
   if (user.role !== "SHOP_OWNER") redirect("/shop/billing");
-  const shop = await billingShopFor(user);
+  const { shop, branch, branches } = await billingScope(user);
+  const multi = branches.length > 1;
+  const all = multi && sp.branch === "all";
   const to = isDay(sp.to) ? sp.to! : istDate();
   const from = isDay(sp.from) ? sp.from! : istDaysAgo(6);
-  const r = await billingReport(shop.id, from <= to ? from : to, to);
+  const r = await billingReport(shop.id, from <= to ? from : to, to, all ? undefined : branch.id);
+  const byBranch = all
+    ? await Promise.all(branches.map(async (b) => ({ name: b.name, r: await billingReport(shop.id, from <= to ? from : to, to, b.id) })))
+    : [];
   const maxDay = Math.max(1, ...r.days.map((d) => d.sales));
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ReportRange from={r.from} to={r.to} today={istDate()} presets={{ week: istDaysAgo(6), month: `${istDate().slice(0, 8)}01`, d30: istDaysAgo(29) }} />
+        <ReportRange
+          from={r.from}
+          to={r.to}
+          today={istDate()}
+          presets={{ week: istDaysAgo(6), month: `${istDate().slice(0, 8)}01`, d30: istDaysAgo(29) }}
+          branches={multi ? { current: branch.name, all } : null}
+        />
         <Button asChild variant="outline" size="sm">
-          <Link href={`/api/v1/shop/billing/report?from=${r.from}&to=${r.to}&format=csv`} prefetch={false}>
+          <Link href={`/api/v1/shop/billing/report?from=${r.from}&to=${r.to}${all ? "&branch=all" : ""}&format=csv`} prefetch={false}>
             <Download className="size-4" /> Download Excel (CSV)
           </Link>
         </Button>
@@ -52,6 +64,30 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         ))}
       </div>
       <p className="text-xs text-muted-foreground">Profit = billing sales minus expenses. Stock bought through Inventory is added to expenses automatically; record rent, salaries and other costs in Expenses.</p>
+
+      {byBranch.length > 0 && (
+        <Card className="gap-0 overflow-hidden p-0">
+          <p className="border-b px-4 py-3 font-semibold">By branch</p>
+          <div className="divide-y text-sm">
+            <div className="grid grid-cols-[minmax(0,1fr)_repeat(4,6rem)] gap-2 px-4 py-2 text-xs text-muted-foreground">
+              <span>Branch</span>
+              <span className="text-right">Bills</span>
+              <span className="text-right">Sales</span>
+              <span className="text-right">Expenses</span>
+              <span className="text-right">Profit</span>
+            </div>
+            {byBranch.map(({ name, r: b }) => (
+              <div key={name} className="grid grid-cols-[minmax(0,1fr)_repeat(4,6rem)] gap-2 px-4 py-2 tabular-nums">
+                <span className="truncate font-medium">{name}</span>
+                <span className="text-right">{b.billCount}</span>
+                <span className="text-right">{formatINR(b.sales)}</span>
+                <span className="text-right">{formatINR(b.expenses)}</span>
+                <span className={cn("text-right font-semibold", b.profit < 0 && "text-red-600")}>{formatINR(b.profit)}</span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <Card className="gap-0 overflow-hidden p-0">

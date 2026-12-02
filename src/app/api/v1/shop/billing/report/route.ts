@@ -1,13 +1,15 @@
 import { z } from "zod";
 import { api } from "@/server/http";
-import { billingReport, billingShopFor } from "@/server/services/billing";
+import { billingReport } from "@/server/services/billing";
+import { billingScope } from "@/server/services/branches";
 
 /** Sales, expenses and P&L for a date range; `format=csv` downloads the day-by-day table. */
 export const GET = api(
-  { roles: ["SHOP_OWNER"], raw: true, query: z.object({ from: z.string(), to: z.string(), format: z.enum(["json", "csv"]).default("json") }) },
+  { roles: ["SHOP_OWNER"], raw: true, query: z.object({ from: z.string(), to: z.string(), branch: z.string().max(40).optional(), format: z.enum(["json", "csv"]).default("json") }) },
   async ({ user, query }) => {
-    const shop = await billingShopFor(user);
-    const r = await billingReport(shop.id, query.from, query.to);
+    // The current branch, or every branch together with branch=all.
+    const { shop, branchId } = await billingScope(user);
+    const r = await billingReport(shop.id, query.from, query.to, query.branch === "all" ? undefined : branchId);
     if (query.format === "json") return Response.json({ data: r });
     const rows = [
       ["Date", "Bills", "Sales (Rs)", "Expenses (Rs)", "Profit (Rs)"],

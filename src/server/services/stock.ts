@@ -4,7 +4,8 @@ import { db } from "@/server/db";
 import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
 import type { SessionUser } from "@/server/auth/session";
 import { audit } from "./audit";
-import { billingShopFor, istDate } from "./billing";
+import { istDate } from "./billing";
+import { billingScope, incomingCount } from "./branches";
 
 /**
  * Billing-only shops' own inventory and menu (shops that also sell online keep using the shared online product list).
@@ -12,6 +13,8 @@ import { billingShopFor, istDate } from "./billing";
  *   Stock moves are recorded: purchase (+, with cost → also a "Stock purchase" expense so P&L includes it),
  *   used / wasted (−), count (set to what's on the shelf). Kiranas bill straight from inventory (items with a price).
  * - Menu (restaurants): what they sell, in sections, with prices. Independent of inventory.
+ * - Branches: each branch has its own items and quantities (categories and the menu are shared). Screens work on the
+ *   current branch; stock moves between branches with transfers (see branches.ts).
  */
 
 const actorOf = (u: SessionUser) => ({ id: u.id, role: u.role });
@@ -20,28 +23,31 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /** Inventory and menu screens are for billing-only shops; cashiers may record stock use but not change the setup. */
 async function ownShop(user: SessionUser, opts: { owner?: boolean } = {}) {
-  const shop = await billingShopFor(user);
-  if (shop.mode !== "BILLING") throw forbidden("This shop uses the shared online product list. Manage it in Inventory.");
+  const scope = await billingScope(user);
+  if (scope.shop.mode !== "BILLING") throw forbidden("This shop uses the shared online product list. Manage it in Inventory.");
   if (opts.owner && user.role !== "SHOP_OWNER") throw forbidden("Only the shop owner can do this");
-  return shop;
+  return scope;
 }
 
 // ───────────────────────────── Inventory ─────────────────────────────
 
 export async function stockOverview(user: SessionUser) {
-  const shop = await ownShop(user);
-  const categories = await db.stockCategory.findMany({
-    where: { shopId: shop.id },
-    orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
-    include: { items: { where: { deletedAt: null }, orderBy: { name: "asc" } } },
-  });
-  return { shop: { id: shop.id, style: shop.billingStyle }, categories };
+  const { shop, branch, branches } = await ownShop(user);
+  const [categories, incoming] = await Promise.all([
+    db.stockCategory.findMany({
+      where: { shopId: shop.id },
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      include: { items: { where: { deletedAt: null, branchId: branch.id }, orderBy: { name: "asc" } } },
+    }),
+    incomingCount(shop.id, branch.id),
+  ]);
+  return { shop: { id: shop.id, style: shop.billingStyle }, branch, branches, incoming, categories };
 }
 
 export const zStockCategory = z.object({ name: z.string().trim().min(2).max(40) });
 
 export async function addStockCategory(user: SessionUser, input: z.infer<typeof zStockCategory>) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   const clash = await db.stockCategory.findFirst({ where: { shopId: shop.id, name: { equals: input.name, mode: "insensitive" } } });
   if (clash) throw conflict(`You already have a “${clash.name}” category`);
   const count = await db.stockCategory.count({ where: { shopId: shop.id } });
@@ -49,14 +55,14 @@ export async function addStockCategory(user: SessionUser, input: z.infer<typeof 
 }
 
 export async function renameStockCategory(user: SessionUser, id: string, input: z.infer<typeof zStockCategory>) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   const r = await db.stockCategory.updateMany({ where: { id, shopId: shop.id }, data: { name: input.name } });
   if (r.count !== 1) throw notFound("Category");
   return { ok: true };
 }
 
 export async function deleteStockCategory(user: SessionUser, id: string) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   const items = await db.stockItem.count({ where: { categoryId: id, shopId: shop.id, deletedAt: null } });
   if (items) throw conflict("Move or delete the items in this category first");
   await db.stockItem.deleteMany({ where: { categoryId: id, shopId: shop.id, deletedAt: { not: null } } }).catch(() => undefined);
@@ -76,15 +82,16 @@ export const zStockItem = z.object({
 });
 
 export async function addStockItem(user: SessionUser, input: z.infer<typeof zStockItem>) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   const cat = await db.stockCategory.findFirst({ where: { id: input.categoryId, shopId: shop.id } });
   if (!cat) throw notFound("Category");
-  const dup = await db.stockItem.findFirst({ where: { shopId: shop.id, deletedAt: null, name: { equals: input.name, mode: "insensitive" } } });
+  const dup = await db.stockItem.findFirst({ where: { shopId: shop.id, branchId, deletedAt: null, name: { equals: input.name, mode: "insensitive" } } });
   if (dup) throw conflict(`“${dup.name}” is already in your inventory. Add stock to it instead.`);
   const qty = round3(input.quantity);
   const item = await db.stockItem.create({
     data: {
       shopId: shop.id,
+      branchId,
       categoryId: cat.id,
       name: input.name,
       unit: input.unit,
@@ -108,10 +115,10 @@ export const zStockItemUpdate = z.object({
 });
 
 export async function updateStockItem(user: SessionUser, id: string, input: z.infer<typeof zStockItemUpdate>) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   if (input.categoryId && !(await db.stockCategory.findFirst({ where: { id: input.categoryId, shopId: shop.id } }))) throw notFound("Category");
   const r = await db.stockItem.updateMany({
-    where: { id, shopId: shop.id, deletedAt: null },
+    where: { id, shopId: shop.id, branchId, deletedAt: null },
     data: { ...input, sellPrice: input.sellPrice === undefined ? undefined : input.sellPrice || null },
   });
   if (r.count !== 1) throw notFound("Item");
@@ -119,8 +126,8 @@ export async function updateStockItem(user: SessionUser, id: string, input: z.in
 }
 
 export async function deleteStockItem(user: SessionUser, id: string) {
-  const shop = await ownShop(user, { owner: true });
-  const r = await db.stockItem.updateMany({ where: { id, shopId: shop.id, deletedAt: null }, data: { deletedAt: new Date() } });
+  const { shop, branchId } = await ownShop(user, { owner: true });
+  const r = await db.stockItem.updateMany({ where: { id, shopId: shop.id, branchId, deletedAt: null }, data: { deletedAt: new Date() } });
   if (r.count !== 1) throw notFound("Item");
   await audit(actorOf(user), "stock.item_delete", "StockItem", id);
   return { ok: true };
@@ -139,9 +146,9 @@ export const zStockMove = z.object({
 
 /** Stock in / out / count, with history. A paid purchase also becomes an expense (so P&L includes it). */
 export async function moveStock(user: SessionUser, itemId: string, input: z.infer<typeof zStockMove>) {
-  const shop = await ownShop(user);
+  const { shop, branchId } = await ownShop(user);
   if (input.type === "PURCHASE" && user.role !== "SHOP_OWNER") throw forbidden("Only the shop owner can add purchases");
-  const item = await db.stockItem.findFirst({ where: { id: itemId, shopId: shop.id, deletedAt: null } });
+  const item = await db.stockItem.findFirst({ where: { id: itemId, shopId: shop.id, branchId, deletedAt: null } });
   if (!item) throw notFound("Item");
   const qty = round3(input.quantity);
   if (input.type !== "ADJUST" && qty <= 0) throw badRequest("Enter a quantity");
@@ -157,6 +164,7 @@ export async function moveStock(user: SessionUser, itemId: string, input: z.infe
       const e = await tx.shopExpense.create({
         data: {
           shopId: shop.id,
+          branchId,
           date: istDate(),
           category: "Stock purchase",
           amount,
@@ -184,8 +192,8 @@ export async function moveStock(user: SessionUser, itemId: string, input: z.infe
 }
 
 export async function stockHistory(user: SessionUser, itemId: string) {
-  const shop = await ownShop(user);
-  const item = await db.stockItem.findFirst({ where: { id: itemId, shopId: shop.id } });
+  const { shop, branchId } = await ownShop(user);
+  const item = await db.stockItem.findFirst({ where: { id: itemId, shopId: shop.id, branchId } });
   if (!item) throw notFound("Item");
   return db.stockMovement.findMany({ where: { itemId }, orderBy: { createdAt: "desc" }, take: 30 });
 }
@@ -204,7 +212,7 @@ export const zMenuItem = z.object({
 });
 
 export async function addMenuItem(user: SessionUser, input: z.infer<typeof zMenuItem>) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   if (shop.billingStyle !== "MENU") throw badRequest("This shop bills from its inventory, not a menu");
   const dup = await db.menuItem.findFirst({ where: { shopId: shop.id, deletedAt: null, name: { equals: input.name, mode: "insensitive" } } });
   if (dup) throw conflict(`“${dup.name}” is already on your menu`);
@@ -216,14 +224,14 @@ export async function addMenuItem(user: SessionUser, input: z.infer<typeof zMenu
 export const zMenuItemUpdate = zMenuItem.partial();
 
 export async function updateMenuItem(user: SessionUser, id: string, input: z.infer<typeof zMenuItemUpdate>) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   const r = await db.menuItem.updateMany({ where: { id, shopId: shop.id, deletedAt: null }, data: input });
   if (r.count !== 1) throw notFound("Menu item");
   return { ok: true };
 }
 
 export async function deleteMenuItem(user: SessionUser, id: string) {
-  const shop = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true });
   const r = await db.menuItem.updateMany({ where: { id, shopId: shop.id, deletedAt: null }, data: { deletedAt: new Date() } });
   if (r.count !== 1) throw notFound("Menu item");
   return { ok: true };

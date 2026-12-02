@@ -7,12 +7,20 @@ import { EmptyState } from "@/components/shared/misc";
 import { ShopChrome } from "./shop-chrome";
 import { AgreementPending } from "./agreement-pending";
 import { db } from "@/server/db";
+import { currentBranch } from "@/server/services/branches";
 
 export const dynamic = "force-dynamic";
 
 export default async function ShopLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUser();
   if (!user || (user.role !== "SHOP_OWNER" && user.role !== "CASHIER")) redirect("/login/staff?next=/shop");
+
+  // Billing-only shops can have branches: the one being worked at, and the list to switch between.
+  const branchFor = async (shop: { id: string; mode: string; mainBranchName: string }) => {
+    if (shop.mode !== "BILLING") return null;
+    const { branch, branches } = await currentBranch(user, shop);
+    return { current: branch.key, name: branch.name, list: branches.map((b) => ({ key: b.key, name: b.name })) };
+  };
 
   // Cashiers only bill, for the one shop they belong to.
   if (user.role === "CASHIER") {
@@ -39,6 +47,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
         }}
         shops={[]}
         ownerName={user.name ?? "Cashier"}
+        branch={await branchFor(shop)}
       >
         {children}
       </ShopChrome>
@@ -83,6 +92,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
       }}
       shops={shops.map((s) => ({ id: s.id, name: s.name }))}
       ownerName={user.name ?? "Owner"}
+      branch={await branchFor(shop)}
     >
       {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={sent?.sentTo ?? null} /> : children}
     </ShopChrome>

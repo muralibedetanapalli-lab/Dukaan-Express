@@ -8,15 +8,17 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { EmptyState } from "@/components/shared/misc";
 import { api, errorMessage } from "@/lib/api-client";
 
-type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null };
+type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null; branch: string; branchName: string };
 
-export function StaffClient({ cashiers }: { cashiers: C[] }) {
+/** `branches` is empty for a one-branch shop (no branch pickers then). */
+export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; branches: { key: string; name: string }[]; current: string }) {
   const router = useRouter();
-  const [f, setF] = useState({ name: "", email: "", phone: "", password: "" });
+  const [f, setF] = useState({ name: "", email: "", phone: "", password: "", branch: current });
   const [busy, setBusy] = useState<string | null>(null);
 
   async function add(e: React.FormEvent) {
@@ -24,12 +26,25 @@ export function StaffClient({ cashiers }: { cashiers: C[] }) {
     setBusy("add");
     try {
       const r = await api<{ temporaryPassword: string | null }>("/shop/billing/cashiers", {
-        body: { name: f.name.trim(), email: f.email.trim(), phone: f.phone || null, password: f.password || null },
+        body: { name: f.name.trim(), email: f.email.trim(), phone: f.phone || null, password: f.password || null, branch: branches.length ? f.branch : null },
       });
       toast.success(r.temporaryPassword ? `Cashier added. Password: ${r.temporaryPassword} (also emailed)` : "Cashier added. Login details emailed.", {
         duration: 15000,
       });
-      setF({ name: "", email: "", phone: "", password: "" });
+      setF({ name: "", email: "", phone: "", password: "", branch: current });
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function move(c: C, branch: string) {
+    setBusy(c.id + "move");
+    try {
+      await api(`/shop/billing/cashiers/${c.id}`, { body: { action: "move", branch } });
+      toast.success(`${c.name} now bills at ${branches.find((b) => b.key === branch)?.name}. They need to sign in again.`);
       router.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
@@ -78,6 +93,23 @@ export function StaffClient({ cashiers }: { cashiers: C[] }) {
             <Label className="text-xs text-muted-foreground">Password (leave blank to generate one)</Label>
             <Input value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder="8+ characters, letters and numbers" />
           </div>
+          {branches.length > 0 && (
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">Bills at</Label>
+              <Select value={f.branch} onValueChange={(v) => setF({ ...f, branch: v })}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {branches.map((b) => (
+                    <SelectItem key={b.key} value={b.key}>
+                      {b.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <Button type="submit" className="w-full" disabled={busy === "add"}>
             {busy === "add" && <Loader2 className="size-4 animate-spin" />} Add cashier
           </Button>
@@ -97,6 +129,20 @@ export function StaffClient({ cashiers }: { cashiers: C[] }) {
                   {c.lastLoginAt ? `last signed in ${new Date(c.lastLoginAt).toLocaleDateString("en-IN")}` : "never signed in"}
                 </p>
               </div>
+              {branches.length > 0 && (
+                <Select value={c.branch} onValueChange={(v) => v !== c.branch && move(c, v)} disabled={!!busy}>
+                  <SelectTrigger size="sm" className="w-36" aria-label={`${c.name}'s branch`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {branches.map((b) => (
+                      <SelectItem key={b.key} value={b.key}>
+                        {b.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
               <Button size="sm" variant="ghost" onClick={() => act(c.id, "reset_password")} disabled={!!busy}>
                 <KeyRound className="size-4" /> <span className="hidden sm:inline">Reset password</span>
               </Button>

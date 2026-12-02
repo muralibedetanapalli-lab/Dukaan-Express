@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { Boxes, Calculator, ChevronsUpDown, ClipboardList, IndianRupee, LayoutDashboard, LogOut, Menu, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
+import { ArrowLeftRight, Boxes, Calculator, ChevronsUpDown, ClipboardList, IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,8 @@ const ITEMS = {
   // Billing-only shops: their own simple inventory (categories → items) and accounts (expenses, P&L).
   stock: { href: "/shop/stock", label: "Inventory", icon: Boxes },
   accounts: { href: "/shop/accounts", label: "Accounts", icon: Calculator },
+  transfers: { href: "/shop/stock/transfers", label: "Transfers", icon: ArrowLeftRight },
+  branches: { href: "/shop/branches", label: "Branches", icon: MapPin },
   bulk: { href: "/shop/bulk", label: "Bulk", icon: Warehouse },
   earnings: { href: "/shop/earnings", label: "Earnings", icon: IndianRupee },
   settings: { href: "/shop/settings", label: "Settings", icon: Settings },
@@ -36,19 +38,22 @@ const ITEMS = {
 /** What the shop panel shows depends on how the shop uses Dukaan: online orders, counter billing or both. */
 const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
   ONLINE: [ITEMS.home, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings, ITEMS.settings],
-  BILLING: [ITEMS.billing, ITEMS.stock, ITEMS.accounts, ITEMS.settings],
+  BILLING: [ITEMS.billing, ITEMS.stock, ITEMS.accounts, ITEMS.branches, ITEMS.settings],
   BOTH: [ITEMS.home, ITEMS.orders, ITEMS.billing, ITEMS.inventory, ITEMS.accounts, ITEMS.bulk, ITEMS.earnings, ITEMS.settings],
 };
 const MOBILE_SLOTS = 6;
 
 type Link_ = { href: string; label: string; icon: (typeof ITEMS)["home"]["icon"]; exact?: boolean };
 /** Web sidebar: billing screens are listed in it instead of as tabs. */
-function webSections(mode: Mode, cashier: boolean, ownMenu: boolean): { title?: string; items: Link_[] }[] {
-  const billing = (owner: boolean) => billingLinks(owner, ownMenu).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
+function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch: boolean): { title?: string; items: Link_[] }[] {
+  const billing = (owner: boolean) => billingLinks(owner, ownMenu, multiBranch).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
   if (cashier) return [{ items: billing(false) }];
   const online = [{ ...ITEMS.home, exact: true }, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings];
   if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.settings] }];
-  if (mode === "BILLING") return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [ITEMS.stock, ITEMS.accounts, ITEMS.settings] }];
+  if (mode === "BILLING") {
+    const stock = multiBranch ? [{ ...ITEMS.stock, exact: true }, ITEMS.transfers] : [ITEMS.stock];
+    return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [...stock, ITEMS.accounts, ITEMS.branches, ITEMS.settings] }];
+  }
   return [
     { title: "Online", items: online },
     { title: "Billing", items: billing(true) },
@@ -61,11 +66,14 @@ export function ShopChrome({
   shops,
   ownerName,
   cashier = false,
+  branch = null,
   children,
 }: {
   shop: { id: string; name: string; acceptingOrders: boolean; isActive: boolean; approvalStatus: string; agreementSigned: boolean; mode: Mode; ownMenu?: boolean };
   shops: { id: string; name: string }[];
   ownerName: string;
+  /** Billing-only shops: the branch being worked at, and (owners) the branches to switch between. */
+  branch?: { current: string; name: string; list: { key: string; name: string }[] } | null;
   /** Cashiers only see billing. */
   cashier?: boolean;
   children: React.ReactNode;
@@ -74,7 +82,9 @@ export function ShopChrome({
   const router = useRouter();
   const [accepting, setAccepting] = useState(shop.acceptingOrders);
   const [collapsed, setCollapsed] = useState(false);
-  const sections = webSections(shop.mode, cashier, !!shop.ownMenu);
+  const multiBranch = !!branch && branch.list.length > 1;
+  const sections = webSections(shop.mode, cashier, !!shop.ownMenu, multiBranch);
+  const branchLabel = multiBranch ? branch!.name : null;
   const nav = cashier ? [] : NAV[shop.mode];
   const online = shop.mode !== "BILLING" && !cashier;
   // Phones: up to 6 tabs; with more, the last slot becomes "More".
@@ -95,6 +105,15 @@ export function ShopChrome({
   async function switchShop(id: string) {
     await api("/shop/me", { method: "PATCH", body: { switchToShopId: id } });
     router.refresh();
+  }
+
+  async function switchBranch(key: string) {
+    try {
+      await api("/shop/branches/switch", { body: { branch: key } });
+      router.refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    }
   }
 
   async function logout() {
@@ -126,6 +145,39 @@ export function ShopChrome({
             </span>
           )}
         </div>
+        {branchLabel && (
+          <div className="border-b border-slate-800 p-3">
+            {cashier ? (
+              <p title={branchLabel} className={cn("flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-2.5 text-sm font-medium", collapsed && "justify-center px-0")}>
+                <MapPin className="size-4 shrink-0 text-emerald-400" />
+                {!collapsed && <span className="truncate">{branchLabel}</span>}
+              </p>
+            ) : (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  title="Switch branch"
+                  className={cn("flex w-full items-center gap-2 rounded-lg bg-slate-800 px-3 py-2.5 text-left text-sm font-medium", collapsed && "justify-center px-0")}
+                >
+                  <MapPin className="size-4 shrink-0 text-emerald-400" />
+                  {!collapsed && <span className="flex-1 truncate">{branchLabel}</span>}
+                  {!collapsed && <ChevronsUpDown className="size-4 opacity-70" />}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-56">
+                  <DropdownMenuLabel>Working at</DropdownMenuLabel>
+                  {branch!.list.map((b) => (
+                    <DropdownMenuItem key={b.key} onClick={() => switchBranch(b.key)} className={cn(b.key === branch!.current && "font-semibold text-primary")}>
+                      {b.name}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem asChild>
+                    <Link href="/shop/branches">Manage branches</Link>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        )}
         <nav className="flex-1 space-y-4 overflow-y-auto p-3">
           {sections.map((sec, i) => (
             <div key={i} className="space-y-1">
@@ -192,10 +244,24 @@ export function ShopChrome({
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-sm leading-tight font-bold">{shop.name}</span>
-                <span className="block text-xs text-muted-foreground">{cashier ? `Cashier · ${ownerName}` : ownerName}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {branchLabel ? `${branchLabel} · ` : ""}
+                  {cashier ? `Cashier · ${ownerName}` : ownerName}
+                </span>
               </span>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-56">
+              {branchLabel && !cashier && (
+                <>
+                  <DropdownMenuLabel>Working at</DropdownMenuLabel>
+                  {branch!.list.map((b) => (
+                    <DropdownMenuItem key={b.key} onClick={() => switchBranch(b.key)} className={cn(b.key === branch!.current && "font-semibold text-primary")}>
+                      <MapPin /> {b.name}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                </>
+              )}
               {shops.length > 1 && (
                 <>
                   <DropdownMenuLabel>Switch shop</DropdownMenuLabel>

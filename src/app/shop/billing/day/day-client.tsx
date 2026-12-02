@@ -32,7 +32,7 @@ type S = {
   closed: { countedCash: number | null; expectedCash: number; sales: number; closedAt: string; note: string | null } | null;
 };
 
-export function DayClient({ s, today, shopId }: { s: S; today: string; shopId: string }) {
+export function DayClient({ s, today, shopId, branchName }: { s: S; today: string; shopId: string; branchName: string | null }) {
   const router = useRouter();
   const [counted, setCounted] = useState(s.closed?.countedCash != null ? String(s.closed.countedCash / 100) : "");
   const [note, setNote] = useState(s.closed?.note ?? "");
@@ -70,6 +70,7 @@ export function DayClient({ s, today, shopId }: { s: S; today: string; shopId: s
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
+        {branchName && <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold text-white">{branchName}</span>}
         <Input
           type="date"
           value={s.date}

@@ -55,6 +55,8 @@ const rupeesToPaise = (s: string) => Math.round((Number(s) || 0) * 100);
 export function Pos({ initial }: { initial: BillingContext }) {
   const [ctx, setCtx] = useState<BillingContext>(initial);
   const shopId = ctx.shop.id;
+  // Branch shops: tokens run per branch. (ctx.branch is missing in a context saved by an older version.)
+  const tokenKey = ctx.branch?.id ? `${shopId}_${ctx.branch.id}` : shopId;
   const menu = ctx.shop.style === "MENU";
   const [online, setOnline] = useState(true);
   const [queue, setQueue] = useState<QueuedBill[]>([]);
@@ -210,9 +212,10 @@ export function Pos({ initial }: { initial: BillingContext }) {
 
   async function complete(p: { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string }) {
     const today = istToday();
-    const token = ctx.shop.tokensEnabled ? nextToken(shopId, today, ctx.today === today ? ctx.lastToken : 0) : null;
+    const token = ctx.shop.tokensEnabled ? nextToken(tokenKey, today, ctx.today === today ? ctx.lastToken : 0) : null;
     const bill: QueuedBill = {
       clientId: newClientId(),
+      ...(ctx.branch ? { branchId: ctx.branch.id } : {}),
       billedAt: new Date().toISOString(),
       token,
       items: lines.map((l) => ({
@@ -344,7 +347,10 @@ export function Pos({ initial }: { initial: BillingContext }) {
           </span>
         )}
       </div>
-          <h1 className="hidden text-2xl font-bold md:block">New bill</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="hidden text-2xl font-bold md:block">New bill</h1>
+            {ctx.branch?.multi && <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">{ctx.branch.name}</span>}
+          </div>
           <div className="flex gap-2">
             <div className="relative flex-1">
               {menu ? (

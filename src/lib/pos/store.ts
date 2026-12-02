@@ -10,6 +10,8 @@
 
 export type QueuedBill = {
   clientId: string;
+  /** Branch it was made at (absent on bills queued by an older version: the server uses the current branch). */
+  branchId?: string | null;
   billedAt: string;
   token: number | null;
   items: { inventoryId: string | null; menuItemId?: string | null; stockItemId?: string | null; name: string; variant: string | null; quantity: number; unitPrice: number }[];

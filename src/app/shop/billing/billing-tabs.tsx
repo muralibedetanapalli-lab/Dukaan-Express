@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarCheck, ListOrdered, Printer, ReceiptText, Users, UtensilsCrossed, Wallet } from "lucide-react";
+import { ArrowLeftRight, CalendarCheck, ListOrdered, Printer, ReceiptText, Users, UtensilsCrossed, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // who: "all", "owner" (shop owner only) or "cashier" (owners record expenses and see P&L in Accounts instead).
@@ -16,18 +16,34 @@ const TABS = [
   { href: "/shop/billing/settings", label: "Printer & settings", icon: Printer, who: "all", menuOnly: false },
 ] as const;
 
-/** Billing screens this person can open. The web sidebar lists them; phones show them as tabs. */
-export function billingLinks(owner: boolean, ownMenu: boolean) {
-  return TABS.filter((t) => (t.who === "all" || (t.who === "owner") === owner) && (!t.menuOnly || ownMenu));
+const TRANSFERS = { href: "/shop/stock/transfers", label: "Stock transfers", icon: ArrowLeftRight, who: "cashier", menuOnly: false } as const;
+
+/**
+ * Billing screens this person can open. The web sidebar lists them; phones show them as tabs.
+ * Cashiers at a shop with several branches also receive stock transfers (owners find them under Inventory).
+ */
+export function billingLinks(owner: boolean, ownMenu: boolean, transfers = false) {
+  const tabs = TABS.filter((t) => (t.who === "all" || (t.who === "owner") === owner) && (!t.menuOnly || ownMenu));
+  return !owner && transfers ? [...tabs, TRANSFERS] : tabs;
 }
 
-export function BillingTabs({ owner, ownMenu }: { owner: boolean; /** billing-only restaurant with its own menu */ ownMenu: boolean }) {
+export function BillingTabs({
+  owner,
+  ownMenu,
+  transfers = false,
+}: {
+  owner: boolean;
+  /** billing-only restaurant with its own menu */
+  ownMenu: boolean;
+  /** shop has more than one branch */
+  transfers?: boolean;
+}) {
   const path = usePathname();
   return (
     // On the web these are in the sidebar.
     <nav className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] md:hidden">
       <div className="flex w-max gap-1.5">
-        {billingLinks(owner, ownMenu).map((t) => {
+        {billingLinks(owner, ownMenu, transfers).map((t) => {
           const on = t.href === "/shop/billing" ? path === t.href : path.startsWith(t.href);
           return (
             <Link
