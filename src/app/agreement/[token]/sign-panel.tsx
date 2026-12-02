@@ -78,7 +78,7 @@ export function SignPanel({ token, email, ownerName }: { token: string; email: s
         <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm">
           <Checkbox checked={agree} onCheckedChange={(v) => setAgree(v === true)} className="mt-0.5" />
           <span>
-            I have read and agree to this Seller Agreement and the{" "}
+            I have read and agree to this agreement and the{" "}
             <Link href="/legal/seller-terms" target="_blank" className="font-medium text-primary underline">
               Seller Terms
             </Link>

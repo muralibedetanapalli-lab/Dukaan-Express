@@ -3,7 +3,19 @@ import { db } from "@/server/db";
 import type { SessionUser } from "@/server/auth/session";
 import { createDealer, dealerOnboardShop, zDealerShopInput } from "@/server/services/dealer";
 import { setShopActive } from "@/server/services/admin";
-import { acceptAgreement, agreementForToken, agreementPdfFor, resendAgreement, sendAgreementCode } from "@/server/services/agreement";
+import {
+  acceptAgreement,
+  agreementForToken,
+  agreementPdfFor,
+  agreementSummary,
+  prepareAgreement,
+  previewAgreementPdf,
+  resendAgreement,
+  saveAgreementDetails,
+  sendAgreement,
+  sendAgreementCode,
+} from "@/server/services/agreement";
+import { updateSettingsGroup } from "@/server/services/settings";
 import { createRider } from "@/server/services/rider";
 import { decryptField } from "@/server/crypto";
 import { fixture, resetDb } from "./helpers";
@@ -53,7 +65,10 @@ async function onboard() {
       },
     }),
   );
-  return { f, dealer, shopId: r.id, token: tokenOf(r.agreement?.devLink) };
+  // Onboarding only prepares a draft; the admin reviews and sends it.
+  expect(r.agreement).toMatchObject({ status: "DRAFT" });
+  const sent = await sendAgreement(asUser(f.admin), r.id);
+  return { f, dealer, shopId: r.id, token: tokenOf(sent.devLink) };
 }
 
 describe("seller agreements", () => {
@@ -132,6 +147,94 @@ describe("seller agreements", () => {
     const od = await db.dealer.findUniqueOrThrow({ where: { id: other.id } });
     await expect(resendAgreement(asUser({ id: od.userId, role: "DEALER", dealerId: od.id }), shopId)).rejects.toMatchObject({ status: 403 });
     await expect(agreementForToken("not-a-real-token-but-long-enough")).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("onboarding drafts the agreement; the admin fills in the term and fee, previews, then sends it", async () => {
+    const f = await fixture();
+    const admin = asUser(f.admin);
+    const { id: dealerId } = await createDealer(admin, { name: "Dee", email: "dee@dealer.in", phone: "9811100055", password: "Dealer@123", commissionShareBps: 2000, regionIds: [] });
+    const d = await db.dealer.findUniqueOrThrow({ where: { id: dealerId } });
+    const dealer = asUser({ id: d.userId, role: "DEALER", name: "Dee", dealerId });
+    const r = await dealerOnboardShop(
+      dealer,
+      zDealerShopInput.parse({
+        name: "Bill Only Mart",
+        contactPhone: "9822200081",
+        deliveryRadiusKm: 3,
+        avgPrepMinutes: 10,
+        mode: "BILLING",
+        address: { line1: "3 Test Road", city: "Bengaluru", state: "Karnataka", pincode: "560034", latitude: 12.93, longitude: 77.62 },
+        owner: { name: "Ravi", email: "ravi@shop.in", phone: "9822200082", password: "Owner@123" },
+      }),
+    );
+    const shopId = r.id;
+    // Nothing is emailed yet: no link, the dealer can't send it and nothing can be signed.
+    const draft = await db.shopAgreement.findFirstOrThrow({ where: { shopId } });
+    expect(draft).toMatchObject({ status: "DRAFT", tokenHash: null, sentAt: null, terms: null });
+    await expect(resendAgreement(dealer, shopId)).rejects.toMatchObject({ status: 400 });
+    await expect(sendAgreement(dealer, shopId)).rejects.toMatchObject({ status: 403 });
+    await expect(saveAgreementDetails(dealer, shopId, (await agreementSummary(shopId))!.details)).rejects.toMatchObject({ status: 403 });
+    expect((await agreementSummary(shopId))!.details).toMatchObject({ termMonths: 12, noticeDays: 30, feeAmount: 0 });
+
+    // The template's placeholders are filled from the shop and the details.
+    await updateSettingsGroup(
+      "agreement",
+      { billingTemplate: "# 1. Term\n- {{shop_name}} uses the software for {{term}} from {{start_date}} to {{end_date}}.\n- Fee: {{fee}}.\n- {{dealer_clause}}\n# 2. Empty\n- {{cod_clause}}" },
+      null,
+    );
+    await expect(updateSettingsGroup("agreement", { billingTemplate: "{{nope}}" }, null)).rejects.toThrow(/Unknown placeholder: \{\{nope\}\}/);
+    await saveAgreementDetails(admin, shopId, {
+      termMonths: 24,
+      startDate: "2027-01-01",
+      feeAmount: 49_900,
+      feePeriod: "MONTH",
+      noticeDays: 60,
+      payoutDays: 3,
+      extraTerms: "First 3 months free.\n",
+    });
+    const preview = await previewAgreementPdf(admin, shopId);
+    expect(preview.pdf.subarray(0, 4).toString()).toBe("%PDF");
+    expect((await db.shopAgreement.findFirstOrThrow({ where: { shopId } })).status).toBe("DRAFT");
+
+    const sent = await sendAgreement(admin, shopId);
+    expect(sent).toMatchObject({ status: "PENDING", sentTo: "ravi@shop.in", sent: true });
+    const view = await agreementForToken(tokenOf(sent.devLink));
+    expect(view.terms.kind).toBe("BILLING");
+    expect(view.terms.period).toEqual({ term: "2 years", start: "1 January 2027", end: "31 December 2028" });
+    expect(view.terms.sections).toEqual([
+      {
+        title: "1. Term",
+        items: [
+          "Bill Only Mart uses the software for 2 years from 1 January 2027 to 31 December 2028.",
+          "Fee: ₹499 per month.",
+          "The shop was onboarded by Dee, the Platform's regional partner, who supports the shop locally.",
+        ],
+      },
+      { title: "2. Additional terms", items: ["First 3 months free."] },
+    ]);
+    expect(view.terms.keyTerms).toEqual([
+      ["Term", "2 years (1 January 2027 to 31 December 2028)"],
+      ["Fee", "₹499 per month"],
+      ["Notice period", "60 days"],
+    ]);
+
+    // Edit & resend: a new draft copies the details; the sent version stays signable until the new one goes out.
+    await prepareAgreement(admin, shopId);
+    const s1 = (await agreementSummary(shopId))!;
+    expect(s1).toMatchObject({ status: "DRAFT", details: { termMonths: 24, feeAmount: 49_900 }, previous: { number: sent.number } });
+    expect((await agreementForToken(tokenOf(sent.devLink))).status).toBe("PENDING");
+    const again = await sendAgreement(admin, shopId, { ...s1.details, termMonths: 12 });
+    expect((await agreementForToken(tokenOf(sent.devLink))).status).toBe("VOID");
+
+    // Billing-only owners get their login once they sign.
+    expect((await db.user.findUniqueOrThrow({ where: { email: "ravi@shop.in" } })).welcomeSentAt).toBeNull();
+    const t2 = tokenOf(again.devLink);
+    const { devCode } = await sendAgreementCode(t2);
+    expect(await acceptAgreement(t2, { name: "Ravi", code: devCode! }, meta)).toEqual({ signed: true, activated: false });
+    expect((await db.user.findUniqueOrThrow({ where: { email: "ravi@shop.in" } })).welcomeSentAt).not.toBeNull();
+    const shop = await db.shop.findUniqueOrThrow({ where: { id: shopId } });
+    expect(shop.isActive).toBe(false); // never listed online
+    expect(shop.agreementAcceptedAt).not.toBeNull();
   });
 
   it("dealers and riders added by staff get their welcome right away", async () => {

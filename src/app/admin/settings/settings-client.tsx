@@ -14,6 +14,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ImageUploader } from "@/components/shared/image-uploader";
 import { Pill } from "@/components/shared/status-badge";
 import { api, errorMessage } from "@/lib/api-client";
+import { Textarea } from "@/components/ui/textarea";
+import { AGREEMENT_PLACEHOLDERS, DEFAULT_BILLING_TEMPLATE, DEFAULT_ONLINE_TEMPLATE, termLabel, unknownPlaceholders } from "@/lib/agreement-template";
 
 type Kind = "text" | "money" | "percent" | "int" | "float" | "bool" | "select" | "statuses" | "image";
 interface Field {
@@ -162,6 +164,7 @@ export function SettingsClient({ settings, integrations, areas }: { settings: Se
             {g.label}
           </TabsTrigger>
         ))}
+        <TabsTrigger value="agreement">Agreement</TabsTrigger>
         <TabsTrigger value="areas">Service areas</TabsTrigger>
         <TabsTrigger value="integrations">Integrations</TabsTrigger>
       </TabsList>
@@ -170,6 +173,9 @@ export function SettingsClient({ settings, integrations, areas }: { settings: Se
           <GroupForm group={g} initial={settings[g.key]} />
         </TabsContent>
       ))}
+      <TabsContent value="agreement">
+        <AgreementTemplates initial={settings.agreement ?? {}} />
+      </TabsContent>
       <TabsContent value="areas">
         <ServiceAreas areas={areas} />
       </TabsContent>
@@ -355,5 +361,103 @@ function ServiceAreas({ areas }: { areas: Area[] }) {
         <Plus /> Add city
       </Button>
     </div>
+  );
+}
+
+/** Agreement wording with {{placeholders}}; each shop's details are filled in when the admin sends it. */
+function AgreementTemplates({ initial }: { initial: Record<string, unknown> }) {
+  const router = useRouter();
+  const [term, setTerm] = useState(String(initial.defaultTermMonths ?? 12));
+  const [notice, setNotice] = useState(String(initial.noticeDays ?? 30));
+  const [online, setOnline] = useState(String(initial.onlineTemplate || DEFAULT_ONLINE_TEMPLATE));
+  const [billing, setBilling] = useState(String(initial.billingTemplate || DEFAULT_BILLING_TEMPLATE));
+  const [busy, setBusy] = useState(false);
+  const bad = [...new Set([...unknownPlaceholders(online), ...unknownPlaceholders(billing)])];
+
+  async function save() {
+    setBusy(true);
+    try {
+      await api("/admin/settings", {
+        method: "PATCH",
+        body: {
+          group: "agreement",
+          values: {
+            defaultTermMonths: Math.round(Number(term)) || 12,
+            noticeDays: Math.round(Number(notice)) || 0,
+            // Unchanged built-in wording is stored empty, so it keeps following updates to the default.
+            onlineTemplate: online.trim() === DEFAULT_ONLINE_TEMPLATE.trim() ? "" : online,
+            billingTemplate: billing.trim() === DEFAULT_BILLING_TEMPLATE.trim() ? "" : billing,
+          },
+        },
+      });
+      toast.success("Agreement templates saved. New agreements use them; ones already sent don't change.");
+      router.refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const editor = (label: string, hint: string, value: string, setValue: (v: string) => void, fallback: string) => (
+    <div className="grid gap-1.5">
+      <div className="flex items-end justify-between gap-2">
+        <Label className="text-sm font-semibold">
+          {label}
+          <span className="block text-xs font-normal text-muted-foreground">{hint}</span>
+        </Label>
+        {value.trim() !== fallback.trim() && (
+          <Button size="sm" variant="ghost" onClick={() => setValue(fallback)}>
+            Reset to built-in
+          </Button>
+        )}
+      </div>
+      <Textarea value={value} onChange={(e) => setValue(e.target.value)} rows={16} className="font-mono text-xs leading-relaxed" spellCheck={false} />
+    </div>
+  );
+
+  return (
+    <Card className="gap-5 p-5">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-1.5">
+          <Label className="text-xs">Default term (months)</Label>
+          <Input value={term} onChange={(e) => setTerm(e.target.value.replace(/\D/g, ""))} inputMode="numeric" />
+          <p className="text-xs text-muted-foreground">Pre-filled on new drafts ({termLabel(Number(term) || 12)}); change it per shop before sending.</p>
+        </div>
+        <div className="grid gap-1.5">
+          <Label className="text-xs">Default notice period (days)</Label>
+          <Input value={notice} onChange={(e) => setNotice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" />
+        </div>
+      </div>
+      <div className="rounded-lg bg-muted/60 p-3 text-xs">
+        <p className="font-semibold">How to write a template</p>
+        <p className="mt-1 text-muted-foreground">
+          A line starting with <code>#</code> is a section title; every other line is a clause. Placeholders are filled for each shop. A clause whose placeholders
+          are all empty (for example <code>{"{{dealer_clause}}"}</code> for a shop without a dealer) is left out. Click a placeholder to copy it.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {Object.entries(AGREEMENT_PLACEHOLDERS).map(([k, v]) => (
+            <button
+              key={k}
+              type="button"
+              title={v}
+              onClick={() => {
+                void navigator.clipboard?.writeText(`{{${k}}}`);
+                toast.success(`Copied {{${k}}}`, { description: v });
+              }}
+              className="rounded border bg-background px-1.5 py-0.5 font-mono text-[11px] hover:border-primary"
+            >
+              {`{{${k}}}`}
+            </button>
+          ))}
+        </div>
+      </div>
+      {editor("Online and online + billing shops", "Seller agreement for shops that sell on Dukaan Express", online, setOnline, DEFAULT_ONLINE_TEMPLATE)}
+      {editor("Billing-only shops", "Billing software agreement (term and fee)", billing, setBilling, DEFAULT_BILLING_TEMPLATE)}
+      {bad.length > 0 && <p className="text-sm font-medium text-red-600">Unknown placeholder: {bad.map((k) => `{{${k}}}`).join(", ")}</p>}
+      <Button onClick={save} disabled={busy || bad.length > 0} className="self-start">
+        {busy && <Loader2 className="animate-spin" />} Save agreement templates
+      </Button>
+    </Card>
   );
 }

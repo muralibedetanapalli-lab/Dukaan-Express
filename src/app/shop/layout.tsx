@@ -63,11 +63,12 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
     throw e;
   }
   const { shop, shops } = ctx;
-  // Shops selling online must sign the seller agreement first; billing-only shops don't need it.
-  const needsAgreement = !shop.agreementAcceptedAt && shop.mode !== "BILLING";
-  const pending = needsAgreement
-    ? await db.shopAgreement.findFirst({ where: { shopId: shop.id, status: "PENDING" }, orderBy: { createdAt: "desc" }, select: { sentTo: true } })
-    : null;
+  // The owner signs their agreement first. Billing-only shops set up before agreements existed for them have none, and carry on.
+  const open = shop.agreementAcceptedAt
+    ? null
+    : await db.shopAgreement.findFirst({ where: { shopId: shop.id, status: { in: ["DRAFT", "PENDING"] } }, orderBy: { createdAt: "desc" }, select: { sentTo: true, status: true } });
+  const sent = open ? await db.shopAgreement.findFirst({ where: { shopId: shop.id, status: "PENDING" }, select: { sentTo: true } }) : null;
+  const needsAgreement = !shop.agreementAcceptedAt && (shop.mode !== "BILLING" || !!open);
   return (
     <ShopChrome
       shop={{
@@ -83,7 +84,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
       shops={shops.map((s) => ({ id: s.id, name: s.name }))}
       ownerName={user.name ?? "Owner"}
     >
-      {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={pending?.sentTo ?? null} /> : children}
+      {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={sent?.sentTo ?? null} /> : children}
     </ShopChrome>
   );
 }

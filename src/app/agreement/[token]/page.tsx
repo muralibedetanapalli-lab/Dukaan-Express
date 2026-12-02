@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { CheckCircle2, FileSignature, Link2Off } from "lucide-react";
-import { agreementForToken } from "@/server/services/agreement";
+import { agreementForToken, keyTermsOf } from "@/server/services/agreement";
 import { AppError } from "@/server/errors";
 import { Card } from "@/components/ui/card";
 import { SignPanel } from "./sign-panel";
@@ -58,12 +58,7 @@ export default async function AgreementPage({ params }: { params: Promise<{ toke
     throw e;
   }
   const t = ag.terms;
-  const key = [
-    ["Commission", `${t.commercial.commission} of item value per delivered order`],
-    ["Delivery", t.commercial.deliveryMode],
-    ["Accept orders within", `${t.commercial.acceptMinutes} minutes`],
-    ["Payouts", `On request, within ${t.commercial.payoutDays} working days`],
-  ];
+  const key = keyTermsOf(t);
 
   return (
     <Shell>
@@ -100,7 +95,7 @@ export default async function AgreementPage({ params }: { params: Promise<{ toke
       <Card className="gap-0 overflow-hidden p-0">
         <div className="bg-gradient-to-br from-emerald-700 to-emerald-900 p-5 text-white sm:p-7">
           <FileSignature className="mb-3 size-8 opacity-90" />
-          <h1 className="text-2xl font-bold sm:text-3xl">Seller Agreement</h1>
+          <h1 className="text-2xl font-bold sm:text-3xl">{t.kind === "BILLING" ? "Billing Software Agreement" : "Seller Agreement"}</h1>
           <p className="mt-1 text-sm text-emerald-50/90">
             {t.shop.name} · issued {fmtDay(t.issuedOn)}
           </p>

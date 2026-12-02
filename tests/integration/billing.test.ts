@@ -125,7 +125,7 @@ describe("counter billing (POS)", () => {
     await expect(billingContext(owner)).rejects.toMatchObject({ status: 403 });
   });
 
-  it("billing-only shops are never listed online and skip the agreement; switching to both lists them once signed", async () => {
+  it("billing-only shops are never listed online and get a draft agreement; switching to both keeps them hidden until signed", async () => {
     const { f } = await billingShop();
     const admin = asUser(f.admin);
     const ou = await db.user.create({
@@ -144,14 +144,13 @@ describe("counter billing (POS)", () => {
         address: { line1: "2 Main Road", city: "Bengaluru", state: "Karnataka", pincode: "560034", latitude: 12.93, longitude: 77.62 },
       }),
     );
-    expect(shop.agreement).toBeNull();
-    expect(await db.shopAgreement.count({ where: { shopId: shop.id } })).toBe(0);
-    expect((await db.user.findUniqueOrThrow({ where: { id: ou.id } })).welcomeSentAt).not.toBeNull(); // login emailed right away
+    expect(shop.agreement).toMatchObject({ status: "DRAFT" });
+    expect(await db.shopAgreement.count({ where: { shopId: shop.id, status: "DRAFT" } })).toBe(1);
     await expect(setShopActive(admin, shop.id, true)).rejects.toMatchObject({ status: 400 });
 
-    // Switch to online + billing: the agreement is emailed; the shop stays hidden until signed.
+    // Switch to online + billing: the same draft waits for the admin; the shop stays hidden until signed.
     await updateShop(admin, shop.id, { mode: "BOTH" });
-    expect(await db.shopAgreement.count({ where: { shopId: shop.id, status: "PENDING" } })).toBe(1);
+    expect(await db.shopAgreement.count({ where: { shopId: shop.id, status: "DRAFT" } })).toBe(1);
     expect((await db.shop.findUniqueOrThrow({ where: { id: shop.id } })).isActive).toBe(false);
 
     // A live shop switched to billing only disappears from customers at once.

@@ -2,6 +2,16 @@ import "server-only";
 import { z } from "zod";
 import { db } from "@/server/db";
 import type { Prisma } from "@/generated/prisma/client";
+import { unknownPlaceholders } from "@/lib/agreement-template";
+
+const zTemplate = z
+  .string()
+  .max(30000)
+  .superRefine((t, ctx) => {
+    const bad = unknownPlaceholders(t);
+    if (bad.length) ctx.addIssue({ code: "custom", message: `Unknown placeholder: ${bad.map((k) => `{{${k}}}`).join(", ")}` });
+  })
+  .default("");
 
 /** Every admin-configurable platform setting, with validation and defaults. */
 export const settingsSchema = z.object({
@@ -99,6 +109,15 @@ export const settingsSchema = z.object({
       grievanceOfficerPhone: z.string().max(20).default(""),
       jurisdictionCity: z.string().max(60).default("Bengaluru"),
       policiesUpdatedOn: z.string().max(20).default("2026-11-11"), // YYYY-MM-DD
+    })
+    .prefault({}),
+  /** Seller agreement templates with {{placeholders}}. Empty = the built-in template. */
+  agreement: z
+    .object({
+      defaultTermMonths: z.number().int().min(1).max(120).default(12),
+      noticeDays: z.number().int().min(0).max(365).default(30),
+      onlineTemplate: zTemplate,
+      billingTemplate: zTemplate,
     })
     .prefault({}),
 });

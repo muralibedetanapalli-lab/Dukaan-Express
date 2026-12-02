@@ -7,7 +7,7 @@ import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
 import { sha256 } from "@/server/auth/password";
 import type { SessionUser } from "@/server/auth/session";
 import { escapeHtml, sendEmail } from "@/server/integrations/email";
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { bpsToPercent, formatINR } from "@/lib/money";
 import { DELIVERY_MODE_LABEL } from "@/lib/order-status";
 import { getSettings } from "./settings";
@@ -15,18 +15,35 @@ import { audit } from "./audit";
 import { consumeEmailCode, issueEmailCode, normaliseEmail } from "./auth";
 import { notifyAdmins, notifyShop, notifyUsers } from "./notification";
 import { releaseWelcome } from "./welcome";
+import {
+  DEFAULT_BILLING_TEMPLATE,
+  DEFAULT_ONLINE_TEMPLATE,
+  FEE_PERIOD_LABEL,
+  renderAgreementTemplate,
+  termEnd,
+  termLabel,
+  zAgreementDetails,
+  type AgreementDetails,
+  type AgreementVar,
+} from "@/lib/agreement-template";
 
 /**
  * Seller agreements.
- * Every onboarded shop gets an agreement built from its own details (commission, delivery mode, payouts…),
- * frozen as a snapshot and emailed to the owner with a PDF copy and a private signing link.
+ * Onboarding a shop prepares a DRAFT agreement. An admin fills in the details for that shop (term, start date, fee,
+ * notice period, extra clauses), previews the PDF and sends it. The terms come from the agreement template in
+ * Settings (online or billing-only), with {{placeholders}} filled from the shop and those details, and are frozen
+ * as a snapshot when sent. The owner gets a PDF copy and a private signing link.
  * The owner opens the link, asks for a code sent to the same email, enters it and signs. That marks the shop's
  * agreement as accepted and the shop goes live. Until then the shop stays inactive and the shop panel waits.
  * Resending voids the previous link.
  */
 
 export type AgreementTerms = {
-  version: 1;
+  version: 1 | 2;
+  /** v2: billing-only or online agreement, its period and the key terms shown at the top. */
+  kind?: "ONLINE" | "BILLING";
+  period?: { term: string; start: string; end: string };
+  keyTerms?: [string, string][];
   number: string;
   issuedOn: string; // ISO
   platform: {
@@ -86,7 +103,27 @@ function agreementNumber() {
   return `AGR-${new Date().getFullYear()}-${[...bytes].map((b) => alphabet[b % alphabet.length]).join("")}`;
 }
 
-async function buildTerms(shopId: string, number: string): Promise<AgreementTerms> {
+export const istToday = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+
+async function defaultDetails(): Promise<AgreementDetails> {
+  const s = await getSettings();
+  return {
+    termMonths: s.agreement.defaultTermMonths,
+    startDate: istToday(),
+    feeAmount: 0,
+    feePeriod: "MONTH",
+    noticeDays: s.agreement.noticeDays,
+    payoutDays: 3,
+    extraTerms: "",
+  };
+}
+
+const detailsOf = async (v: unknown) => {
+  const parsed = zAgreementDetails.safeParse(v);
+  return parsed.success ? parsed.data : defaultDetails();
+};
+
+async function buildTerms(shopId: string, number: string, details: AgreementDetails): Promise<AgreementTerms> {
   const shop = await db.shop.findUnique({
     where: { id: shopId },
     include: {
@@ -110,8 +147,82 @@ async function buildTerms(shopId: string, number: string): Promise<AgreementTerm
     ? "No delivery fee is charged to customers. The shop books and pays for delivery itself (e.g. Rapido, Ola)."
     : `Customers pay the delivery fee set by the Platform (currently ${formatINR(s.delivery.baseFee)} base + ${formatINR(s.delivery.perKmFee)} per km${s.delivery.freeDeliveryThreshold > 0 ? `, free above ${formatINR(s.delivery.freeDeliveryThreshold)}` : ""}). It belongs to the Platform.`;
 
+  const kind = shop.mode === "BILLING" ? "BILLING" : "ONLINE";
+  const ownerName = owner.name ?? "the shop owner";
+  const dealerName = shop.dealer?.user.name ?? null;
+  const jurisdiction = s.legal.jurisdictionCity.trim() || "Bengaluru";
+  const fee = details.feeAmount > 0 ? `${formatINR(details.feeAmount)} ${FEE_PERIOD_LABEL[details.feePeriod]}` : "No fee";
+  const end = termEnd(details.startDate, details.termMonths);
+  const shopAddress = a ? [a.line1, a.line2, a.landmark, `${a.city}, ${a.state} ${a.pincode}`].filter(Boolean).join(", ") : "";
+  const vars: Record<AgreementVar, string> = {
+    platform_name: brand,
+    platform_entity: entity,
+    platform_address: s.legal.registeredAddress.trim(),
+    shop_name: shop.name,
+    shop_address: shopAddress,
+    shop_gstin: shop.gstNumber ?? "",
+    owner_name: ownerName,
+    owner_email: owner.email,
+    owner_phone: owner.phone ?? "",
+    agreement_no: number,
+    term: termLabel(details.termMonths),
+    start_date: fmtDay(`${details.startDate}T00:00:00+05:30`),
+    end_date: fmtDay(`${end}T00:00:00+05:30`),
+    notice_days: String(details.noticeDays),
+    fee,
+    fee_clause:
+      details.feeAmount > 0
+        ? details.feePeriod === "ONE_TIME"
+          ? `The one-time fee of ${fee.replace(" one-time", "")} is payable before the start date and is not refundable.`
+          : `The fee is payable in advance at the start of each period. A period already started is not refunded.`
+        : "",
+    commission,
+    payout_days: String(details.payoutDays),
+    accept_minutes: String(s.order.shopAcceptTimeoutMinutes),
+    delivery_mode: DELIVERY_MODE_LABEL[shop.deliveryMode] ?? shop.deliveryMode,
+    delivery_terms:
+      shop.deliveryMode === "RIDER"
+        ? "Platform riders pick up orders from the shop."
+        : selfBooked
+          ? "The Seller books a delivery service (e.g. Rapido, Ola) for every order, pays for it and updates the order status in the app."
+          : "The Seller delivers orders with their own staff and updates the order status in the app.",
+    delivery_fee_terms: deliveryFee,
+    delivery_service: shopDelivers ? "" : " and delivery",
+    cod_clause: shopDelivers && s.payments.codEnabled ? "Cash collected by the Seller on cash-on-delivery orders is adjusted against the Seller's earnings." : "",
+    dealer_name: dealerName ?? "",
+    dealer_clause: dealerName ? `The shop was onboarded by ${dealerName}, the Platform's regional partner, who supports the shop locally.` : "",
+    jurisdiction,
+    legal_url: `${appUrl()}/legal`,
+    support_email: s.platform.supportEmail,
+    support_phone: s.platform.supportPhone,
+  };
+  const template = (kind === "BILLING" ? s.agreement.billingTemplate : s.agreement.onlineTemplate).trim() || (kind === "BILLING" ? DEFAULT_BILLING_TEMPLATE : DEFAULT_ONLINE_TEMPLATE);
+  const sections = renderAgreementTemplate(template, vars);
+  const extra = details.extraTerms
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^[-*•]\s*/, ""))
+    .filter(Boolean);
+  if (extra.length) sections.push({ title: `${sections.length + 1}. Additional terms`, items: extra });
+  const period = { term: vars.term, start: vars.start_date, end: vars.end_date };
+  const keyTerms: [string, string][] = [
+    ["Term", `${period.term} (${period.start} to ${period.end})`],
+    ...(kind === "ONLINE"
+      ? ([
+          ["Commission", `${commission} of item value per delivered order`],
+          ["Delivery", vars.delivery_mode],
+          ["Order acceptance", `Within ${vars.accept_minutes} minutes`],
+          ["Payouts", `On request, within ${details.payoutDays} working days`],
+        ] as [string, string][])
+      : []),
+    ...(kind === "BILLING" || details.feeAmount > 0 ? ([["Fee", fee]] as [string, string][]) : []),
+    ["Notice period", `${details.noticeDays} days`],
+  ];
+
   return {
-    version: 1,
+    version: 2,
+    kind,
+    period,
+    keyTerms,
     number,
     issuedOn: new Date().toISOString(),
     platform: {
@@ -121,103 +232,39 @@ async function buildTerms(shopId: string, number: string): Promise<AgreementTerm
       gstin: s.legal.gstin.trim(),
       supportEmail: s.platform.supportEmail,
       supportPhone: s.platform.supportPhone,
-      jurisdiction: s.legal.jurisdictionCity.trim() || "Bengaluru",
+      jurisdiction,
     },
     shop: {
       name: shop.name,
-      address: a ? [a.line1, a.line2, a.landmark, `${a.city}, ${a.state} ${a.pincode}`].filter(Boolean).join(", ") : "",
+      address: shopAddress,
       gstin: shop.gstNumber,
       phone: shop.contactPhone,
       email: shop.contactEmail,
       category: shop.category?.name ?? null,
     },
-    owner: {
-      name: owner.name ?? "Shop owner",
-      email: owner.email,
-      phone: owner.phone,
-    },
-    dealer: shop.dealer?.user.name ?? null,
+    owner: { name: owner.name ?? "Shop owner", email: owner.email, phone: owner.phone },
+    dealer: dealerName,
     commercial: {
       commission,
-      deliveryMode: DELIVERY_MODE_LABEL[shop.deliveryMode] ?? shop.deliveryMode,
+      deliveryMode: vars.delivery_mode,
       deliveryFee,
       acceptMinutes: s.order.shopAcceptTimeoutMinutes,
-      payoutDays: 3,
+      payoutDays: details.payoutDays,
     },
-    sections: [
-      {
-        title: "1. Parties and purpose",
-        items: [
-          `This agreement is between ${entity} ("the Platform"), which operates ${brand}, and ${owner.name ?? "the shop owner"} for the shop "${shop.name}" ("the Seller").`,
-          `The Seller lists and sells their goods to customers through ${brand}. The Seller is the seller of record of those goods; the Platform provides the marketplace, payments${shopDelivers ? "" : " and delivery"}.`,
-          ...(shop.dealer
-            ? [`The shop was onboarded by ${shop.dealer.user.name ?? "a regional dealer"}, the Platform's regional partner, who supports the Seller locally.`]
-            : []),
-        ],
-      },
-      {
-        title: "2. Seller obligations",
-        items: [
-          "Give accurate business, contact, address and GST details and keep them up to date.",
-          "Hold and keep valid every licence the business needs (for example GST, FSSAI for food, drug licence for medicines) and show them on request.",
-          "List only genuine, safe, unexpired products with correct quantity, MRP and images. Never charge above the MRP. Do not list prohibited or counterfeit goods.",
-          "Keep stock, prices and opening hours up to date in the Dukaan Partner app.",
-          "Use customer details only to fulfil that order. Never use them for marketing or share them with anyone.",
-        ],
-      },
-      {
-        title: "3. Orders and delivery",
-        items: [
-          `Accept or reject each new order within ${s.order.shopAcceptTimeoutMinutes} minutes, otherwise it is rejected automatically. Frequent rejections may lead to the shop being paused.`,
-          "Prepare and pack orders promptly with the correct items. If an item is unavailable, propose a modification in the app instead of substituting without consent.",
-          `Delivery mode: ${DELIVERY_MODE_LABEL[shop.deliveryMode] ?? shop.deliveryMode}. ${
-            shop.deliveryMode === "RIDER"
-              ? "Platform riders pick up orders from the shop."
-              : selfBooked
-                ? "The Seller books a delivery service (e.g. Rapido, Ola) for every order, pays for it and updates the order status in the app."
-                : "The Seller delivers orders with their own staff and updates the order status in the app."
-          }`,
-          deliveryFee,
-        ],
-      },
-      {
-        title: "4. Commission and earnings",
-        items: [
-          `For each delivered order the Platform keeps a commission of ${commission} of the item value after coupons. The rest is the Seller's earning.`,
-          ...(shopDelivers && s.payments.codEnabled
-            ? ["Cash collected by the Seller on cash-on-delivery orders is adjusted against the Seller's earnings."]
-            : []),
-          "Earnings from cancelled, rejected or fully refunded orders are not payable. A refund after delivery caused by the Seller may be recovered from future earnings.",
-          "The Platform may change the commission rate with 15 days' notice in the shop panel.",
-        ],
-      },
-      {
-        title: "5. Payouts",
-        items: [
-          "The Seller adds a bank account in their own or their business's name. It is stored encrypted.",
-          "The Seller can request a payout of the available balance at any time. Approved payouts are transferred within 3 working days by IMPS, NEFT, RTGS or UPI, with the reference (UTR) recorded.",
-          "Payouts may be held if bank details do not match, fraud is suspected, or customer complaints are unresolved; the reason is shared.",
-          "The Seller is responsible for their own income tax and GST filings. TCS/TDS is collected or deducted where the law requires.",
-        ],
-      },
-      {
-        title: "6. Suspension and termination",
-        items: [
-          "The Platform may pause or remove the shop for breach of this agreement, poor service, customer safety concerns or legal requirements.",
-          "The Seller may stop selling at any time by telling the Platform. Earnings for delivered orders remain payable, less amounts owed to customers or the Platform.",
-        ],
-      },
-      {
-        title: "7. General",
-        items: [
-          `This agreement is in addition to the ${brand} Terms of Use and Seller Terms published at ${appUrl()}/legal, which the Seller also accepts.`,
-          `It is signed electronically: the Seller confirms with a one-time code sent to ${owner.email}. The date, time and IP address of signing are recorded.`,
-          `It is governed by Indian law, and the courts at ${s.legal.jurisdictionCity.trim() || "Bengaluru"} have jurisdiction.`,
-          `Seller support: ${s.platform.supportEmail}, ${s.platform.supportPhone}.`,
-        ],
-      },
-    ],
+    sections,
   };
+}
+
+/** Key terms of an agreement, also for ones sent before templates existed. */
+export function keyTermsOf(t: AgreementTerms): [string, string][] {
+  return (
+    t.keyTerms ?? [
+      ["Commission", `${t.commercial.commission} of item value per delivered order`],
+      ["Delivery", t.commercial.deliveryMode],
+      ["Order acceptance", `Within ${t.commercial.acceptMinutes} minutes`],
+      ["Payouts", `On request, within ${t.commercial.payoutDays} working days`],
+    ]
+  );
 }
 
 // ───────────────────────────── PDF ─────────────────────────────
@@ -228,9 +275,9 @@ type Signed = {
   acceptedIp: string | null;
 } | null;
 
-export async function agreementPdf(terms: AgreementTerms, signed: Signed) {
+export async function agreementPdf(terms: AgreementTerms, signed: Signed, opts: { draft?: boolean } = {}) {
   const pdf = await PDFDocument.create();
-  pdf.setTitle(`${terms.platform.brand} seller agreement ${terms.number}`);
+  pdf.setTitle(`${terms.platform.brand} ${terms.kind === "BILLING" ? "billing software" : "seller"} agreement ${terms.number}`);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595;
@@ -323,7 +370,10 @@ export async function agreementPdf(terms: AgreementTerms, signed: Signed) {
     color: grey,
   });
   y -= 30;
-  para("Seller Agreement", { f: bold, size: 20, gap: 2 });
+  if (opts.draft) {
+    page.drawText("DRAFT - PREVIEW, NOT SENT", { x: M, y: y + 2, size: 9, font: bold, color: rgb(0.75, 0.35, 0) });
+  }
+  para(terms.kind === "BILLING" ? "Billing Software Agreement" : "Seller Agreement", { f: bold, size: 20, gap: 2 });
   para(`Issued on ${fmtDay(terms.issuedOn)}`, { color: grey, gap: 14 });
 
   para("Platform", { f: bold, size: 12 });
@@ -331,7 +381,7 @@ export async function agreementPdf(terms: AgreementTerms, signed: Signed) {
   if (terms.platform.address) row("Address", terms.platform.address);
   if (terms.platform.gstin) row("GSTIN", terms.platform.gstin);
   y -= 8;
-  para("Seller", { f: bold, size: 12 });
+  para(terms.kind === "BILLING" ? "Shop" : "Seller", { f: bold, size: 12 });
   row("Shop", terms.shop.name);
   row("Address", terms.shop.address);
   if (terms.shop.gstin) row("GSTIN", terms.shop.gstin);
@@ -341,10 +391,7 @@ export async function agreementPdf(terms: AgreementTerms, signed: Signed) {
   if (terms.dealer) row("Onboarded by", terms.dealer);
   y -= 8;
   para("Key terms", { f: bold, size: 12 });
-  row("Commission", `${terms.commercial.commission} of item value per delivered order`);
-  row("Delivery", terms.commercial.deliveryMode);
-  row("Order acceptance", `Within ${terms.commercial.acceptMinutes} minutes`);
-  row("Payouts", `On request, within ${terms.commercial.payoutDays} working days`);
+  for (const [k, v] of keyTermsOf(terms)) row(k, v);
   y -= 12;
 
   for (const sec of terms.sections) {
@@ -408,12 +455,7 @@ ${body}
 
 function inviteEmail(t: AgreementTerms, link: string) {
   const brand = t.platform.brand;
-  const rows = [
-    ["Shop", t.shop.name],
-    ["Commission", `${t.commercial.commission} per delivered order`],
-    ["Delivery", t.commercial.deliveryMode],
-    ["Agreement no.", t.number],
-  ]
+  const rows = [["Shop", t.shop.name], ...keyTermsOf(t).slice(0, 3), ["Agreement no.", t.number]]
     .map(
       ([k, v]) =>
         `<tr><td style="padding:4px 0;color:#666;font-size:14px;width:120px">${escapeHtml(k)}</td><td style="padding:4px 0;font-size:14px;font-weight:bold">${escapeHtml(v)}</td></tr>`,
@@ -421,15 +463,19 @@ function inviteEmail(t: AgreementTerms, link: string) {
     .join("");
   const html = shell(
     brand,
-    `<tr><td style="padding-top:16px;font-size:20px;font-weight:bold">Sign your seller agreement</td></tr>
-<tr><td style="padding-top:8px;font-size:15px;line-height:1.5;color:#444">Hi ${escapeHtml(t.owner.name)}, welcome to ${escapeHtml(brand)}! Your shop <b>${escapeHtml(t.shop.name)}</b> has been set up. Read and sign the seller agreement to activate it. A copy is attached as a PDF.</td></tr>
+    `<tr><td style="padding-top:16px;font-size:20px;font-weight:bold">Sign your ${t.kind === "BILLING" ? "" : "seller "}agreement</td></tr>
+<tr><td style="padding-top:8px;font-size:15px;line-height:1.5;color:#444">Hi ${escapeHtml(t.owner.name)}, welcome to ${escapeHtml(brand)}! Your shop <b>${escapeHtml(t.shop.name)}</b> has been set up. Read and sign the agreement to activate it. A copy is attached as a PDF.</td></tr>
 <tr><td style="padding-top:14px"><table role="presentation" cellpadding="0" cellspacing="0" width="100%">${rows}</table></td></tr>
 <tr><td style="padding:22px 0" align="center"><a href="${escapeHtml(link)}" style="display:inline-block;background:#047857;color:#ffffff;text-decoration:none;font-weight:bold;font-size:16px;padding:14px 28px;border-radius:10px">Review &amp; sign agreement</a></td></tr>
-<tr><td style="font-size:13px;color:#666;line-height:1.5">You'll confirm with a one-time code sent to this email. Once signed, your shop goes live and you can start taking orders in the Dukaan Partner app.<br><br>If the button doesn't work, open this link:<br><a href="${escapeHtml(link)}" style="color:#047857;word-break:break-all">${escapeHtml(link)}</a></td></tr>`,
+<tr><td style="font-size:13px;color:#666;line-height:1.5">You'll confirm with a one-time code sent to this email. Once signed, ${t.kind === "BILLING" ? "you can start billing" : "your shop goes live and you can start taking orders"} in the Dukaan Partner app.<br><br>If the button doesn't work, open this link:<br><a href="${escapeHtml(link)}" style="color:#047857;word-break:break-all">${escapeHtml(link)}</a></td></tr>`,
   );
-  const text = `Sign your ${brand} seller agreement\n\nHi ${t.owner.name}, your shop "${t.shop.name}" has been set up on ${brand}. Read and sign the seller agreement to activate it (copy attached).\n\nCommission: ${t.commercial.commission} per delivered order\nDelivery: ${t.commercial.deliveryMode}\nAgreement no.: ${t.number}\n\nReview and sign: ${link}\n\nYou'll confirm with a one-time code sent to this email.\n\n- ${brand}`;
+  const keys = keyTermsOf(t)
+    .slice(0, 3)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
+  const text = `Sign your ${brand} agreement\n\nHi ${t.owner.name}, your shop "${t.shop.name}" has been set up on ${brand}. Read and sign the agreement to activate it (copy attached).\n\n${keys}\nAgreement no.: ${t.number}\n\nReview and sign: ${link}\n\nYou'll confirm with a one-time code sent to this email.\n\n- ${brand}`;
   return {
-    subject: `Action needed: sign your ${brand} seller agreement for ${t.shop.name}`,
+    subject: `Action needed: sign your ${brand} agreement for ${t.shop.name}`,
     html,
     text,
   };
@@ -453,39 +499,79 @@ function signedEmail(t: AgreementTerms, when: Date) {
 }
 
 const pdfName = (t: AgreementTerms, signed: boolean) =>
-  `${t.platform.brand.replace(/[^A-Za-z0-9]+/g, "-")}-Seller-Agreement-${t.number}${signed ? "-signed" : ""}.pdf`;
+  `${t.platform.brand.replace(/[^A-Za-z0-9]+/g, "-")}-${t.kind === "BILLING" ? "Billing" : "Seller"}-Agreement-${t.number}${signed ? "-signed" : ""}.pdf`;
 
-// ───────────────────────────── Issue / resend ─────────────────────────────
+// ───────────────────────────── Draft, review, send ─────────────────────────────
 
-/**
- * Builds a new agreement for the shop, voids earlier unsigned ones and emails the owner.
- * Never throws because of email delivery: `sent: false` tells the caller to offer a resend.
- */
-export async function issueAgreement(actor: SessionUser | null, shopId: string) {
+const requireAdmin = (actor: SessionUser) => {
+  if (actor.role !== "SUPER_ADMIN") throw forbidden("Only the Dukaan Express admin can review and send agreements");
+};
+
+async function ownerEmailOf(shopId: string) {
   const shop = await db.shop.findUnique({
     where: { id: shopId },
-    select: { agreementAcceptedAt: true, deletedAt: true },
+    select: { deletedAt: true, agreementAcceptedAt: true, name: true, owner: { select: { user: { select: { email: true } } } } },
   });
   if (!shop || shop.deletedAt) throw notFound("Shop");
+  return shop;
+}
+
+/**
+ * Prepares a draft agreement for the admin to review (onboarding, owner changes, or "Edit & resend").
+ * Nothing is emailed: the admin fills in the details, previews and sends it from the shop page.
+ * A draft made while an earlier version is out for signing copies its details; that version stays valid until
+ * the new one is sent.
+ */
+export async function prepareAgreement(actor: SessionUser | null, shopId: string) {
+  const shop = await ownerEmailOf(shopId);
   if (shop.agreementAcceptedAt) throw conflict("The owner has already signed the agreement for this shop");
+  const email = shop.owner?.user.email;
+  if (!email) throw badRequest("Assign a shop owner with an email address first");
+  const open = await db.shopAgreement.findFirst({ where: { shopId, status: "DRAFT" }, orderBy: { createdAt: "desc" } });
+  if (open) {
+    if (open.sentTo !== email) await db.shopAgreement.update({ where: { id: open.id }, data: { sentTo: email } });
+    return { status: "DRAFT" as const, number: open.number, sentTo: email, sent: false };
+  }
+  const last = await db.shopAgreement.findFirst({ where: { shopId, details: { not: Prisma.DbNull } }, orderBy: { createdAt: "desc" } });
+  const details = await detailsOf(last?.details);
+  if (!last) details.startDate = istToday();
   const number = agreementNumber();
-  const terms = await buildTerms(shopId, number);
-  const token = randomBytes(32).toString("base64url");
-  await db.$transaction([
-    db.shopAgreement.updateMany({
-      where: { shopId, status: "PENDING" },
-      data: { status: "VOID" },
-    }),
-    db.shopAgreement.create({
-      data: {
-        shopId,
-        number,
-        tokenHash: hashToken(token),
-        sentTo: terms.owner.email,
-        terms: terms as unknown as Prisma.InputJsonValue,
-      },
-    }),
-  ]);
+  await db.shopAgreement.create({
+    data: { shopId, number, status: "DRAFT", sentTo: email, details: details as unknown as Prisma.InputJsonValue },
+  });
+  await audit(actor ? actorOf(actor) : { id: null, role: "SYSTEM" }, "agreement.draft", "Shop", shopId, { after: { number } });
+  await notifyAdmins({
+    type: "SHOP",
+    title: "Agreement ready to review",
+    body: `Fill in the agreement details for ${shop.name} and send it to the owner.`,
+    link: `/admin/shops/${shopId}`,
+  });
+  return { status: "DRAFT" as const, number, sentTo: email, sent: false };
+}
+
+async function draftOf(shopId: string) {
+  const d = await db.shopAgreement.findFirst({ where: { shopId, status: "DRAFT" }, orderBy: { createdAt: "desc" } });
+  if (!d) throw notFound("Draft agreement");
+  return d;
+}
+
+/** Admin saves the details asked for before sending (term, start date, fee, notice, extra clauses). */
+export async function saveAgreementDetails(actor: SessionUser, shopId: string, details: AgreementDetails) {
+  requireAdmin(actor);
+  const d = await draftOf(shopId);
+  await db.shopAgreement.update({ where: { id: d.id }, data: { details: details as unknown as Prisma.InputJsonValue } });
+  return { number: d.number, details };
+}
+
+/** The draft as it would be sent, as a PDF marked "draft". */
+export async function previewAgreementPdf(actor: SessionUser, shopId: string) {
+  requireAdmin(actor);
+  const d = await draftOf(shopId);
+  const terms = await buildTerms(shopId, d.number, await detailsOf(d.details));
+  return { pdf: await agreementPdf(terms, null, { draft: true }), filename: `Preview-${pdfName(terms, false)}` };
+}
+
+async function emailAgreement(terms: AgreementTerms, token: string) {
   const link = `${appUrl()}/agreement/${token}`;
   let sent = true;
   try {
@@ -493,28 +579,48 @@ export async function issueAgreement(actor: SessionUser | null, shopId: string) 
     await sendEmail({
       to: terms.owner.email,
       ...inviteEmail(terms, link),
-      attachments: [
-        {
-          filename: pdfName(terms, false),
-          content: pdf,
-          contentType: "application/pdf",
-        },
-      ],
+      attachments: [{ filename: pdfName(terms, false), content: pdf, contentType: "application/pdf" }],
     });
   } catch (err) {
     sent = false;
     console.error("[agreement] email failed", err instanceof Error ? err.message : err);
   }
-  await audit(actor ? actorOf(actor) : { id: null, role: "SYSTEM" }, "agreement.issue", "Shop", shopId, { after: { number, sentTo: terms.owner.email, sent } });
-  return {
-    number,
-    sentTo: terms.owner.email,
-    sent,
-    devLink: exposeLink() ? link : undefined,
-  };
+  return { link, sent };
 }
 
-/** Admin, the shop's dealer or the owner asks for the agreement email again (new link, old one stops working). */
+/**
+ * Admin verified the draft: freeze the terms, void any earlier unsigned version and email the owner.
+ * Never throws because of email delivery: `sent: false` tells the caller to offer a resend.
+ */
+export async function sendAgreement(actor: SessionUser, shopId: string, details?: AgreementDetails) {
+  requireAdmin(actor);
+  const shop = await ownerEmailOf(shopId);
+  if (shop.agreementAcceptedAt) throw conflict("The owner has already signed the agreement for this shop");
+  const d = await draftOf(shopId);
+  const use = details ?? (await detailsOf(d.details));
+  const terms = await buildTerms(shopId, d.number, use);
+  const token = randomBytes(32).toString("base64url");
+  await db.$transaction([
+    db.shopAgreement.updateMany({ where: { shopId, status: "PENDING" }, data: { status: "VOID" } }),
+    db.shopAgreement.update({
+      where: { id: d.id },
+      data: {
+        status: "PENDING",
+        tokenHash: hashToken(token),
+        sentTo: terms.owner.email,
+        sentAt: new Date(),
+        sentById: actor.id,
+        details: use as unknown as Prisma.InputJsonValue,
+        terms: terms as unknown as Prisma.InputJsonValue,
+      },
+    }),
+  ]);
+  const { link, sent } = await emailAgreement(terms, token);
+  await audit(actorOf(actor), "agreement.issue", "Shop", shopId, { after: { number: d.number, sentTo: terms.owner.email, sent, details: use } });
+  return { status: "PENDING" as const, number: d.number, sentTo: terms.owner.email, sent, devLink: exposeLink() ? link : undefined };
+}
+
+/** Admin, the shop's dealer or the owner asks for the sent agreement again: same terms, new link (the old one stops working). */
 export async function resendAgreement(actor: SessionUser, shopId: string) {
   const shop = await db.shop.findUnique({
     where: { id: shopId },
@@ -526,32 +632,42 @@ export async function resendAgreement(actor: SessionUser, shopId: string) {
     (actor.role === "DEALER" && actor.dealerId != null && shop.dealerId === actor.dealerId) ||
     (actor.role === "SHOP_OWNER" && actor.shopOwnerId != null && shop.ownerId === actor.shopOwnerId);
   if (!allowed) throw forbidden();
-  const last = await db.shopAgreement.findFirst({
-    where: { shopId },
-    orderBy: { createdAt: "desc" },
-    select: { sentAt: true },
-  });
-  if (last && Date.now() - last.sentAt.getTime() < 60_000) throw badRequest("The agreement was just sent. Please wait a minute before sending it again.");
-  return issueAgreement(actor, shopId);
+  const ag = await db.shopAgreement.findFirst({ where: { shopId, status: "PENDING" }, orderBy: { sentAt: "desc" } });
+  if (!ag?.terms) throw badRequest("The agreement hasn't been sent yet. The Dukaan Express team reviews it and emails it to the owner.");
+  if (ag.sentAt && Date.now() - ag.sentAt.getTime() < 60_000) throw badRequest("The agreement was just sent. Please wait a minute before sending it again.");
+  // A fresh copy with the same terms: the old link then says it was replaced by a newer email.
+  const token = randomBytes(32).toString("base64url");
+  const number = agreementNumber();
+  const terms = { ...(ag.terms as unknown as AgreementTerms), number };
+  await db.$transaction([
+    db.shopAgreement.update({ where: { id: ag.id }, data: { status: "VOID" } }),
+    db.shopAgreement.create({
+      data: {
+        shopId,
+        number,
+        status: "PENDING",
+        tokenHash: hashToken(token),
+        sentTo: ag.sentTo,
+        sentAt: new Date(),
+        sentById: ag.sentById,
+        details: ag.details ?? Prisma.DbNull,
+        terms: terms as unknown as Prisma.InputJsonValue,
+      },
+    }),
+  ]);
+  const { link, sent } = await emailAgreement(terms, token);
+  await audit(actorOf(actor), "agreement.resend", "Shop", shopId, { after: { number, replaces: ag.number, sentTo: ag.sentTo, sent } });
+  return { status: "PENDING" as const, number, sentTo: ag.sentTo, sent, devLink: exposeLink() ? link : undefined };
 }
 
-/** Issue an agreement only when the shop has an owner and hasn't signed one (used after onboarding / owner changes). */
+/** After onboarding / owner changes: a shop with an owner that hasn't signed gets a draft for the admin to review. */
 export async function issueAgreementIfNeeded(actor: SessionUser | null, shopId: string) {
   const shop = await db.shop.findUnique({
     where: { id: shopId },
-    select: {
-      mode: true,
-      agreementAcceptedAt: true,
-      owner: { select: { userId: true, user: { select: { email: true } } } },
-    },
+    select: { agreementAcceptedAt: true, owner: { select: { user: { select: { email: true } } } } },
   });
   if (!shop || shop.agreementAcceptedAt || !shop.owner?.user.email) return null;
-  // Billing-only shops aren't listed online, so no seller agreement: the owner can start billing straight away.
-  if (shop.mode === "BILLING") {
-    await releaseWelcome(shop.owner.userId);
-    return null;
-  }
-  return issueAgreement(actor, shopId);
+  return prepareAgreement(actor, shopId);
 }
 
 // ───────────────────────────── Owner: view, code, sign ─────────────────────────────
@@ -639,7 +755,7 @@ export async function acceptAgreement(token: string, input: { name: string; code
         where: { id: shop.owner.userId, email, emailVerifiedAt: null },
         data: { emailVerifiedAt: now },
       });
-    return { canGoLive, dealerId: shop.dealerId, ownerUserId: shop.owner?.userId ?? null };
+    return { canGoLive, billingOnly: shop.mode === "BILLING", dealerId: shop.dealerId, ownerUserId: shop.owner?.userId ?? null };
   });
 
   await audit({ id: null, role: "SHOP_OWNER" }, "agreement.accept", "Shop", ag.shopId, {
@@ -672,7 +788,11 @@ export async function acceptAgreement(token: string, input: { name: string; code
   await notifyShop(ag.shopId, {
     type: "SHOP",
     title: "Agreement signed",
-    body: activated.canGoLive ? "Your shop is live. Add products to start getting orders." : "Thanks! Your shop will go live once approved.",
+    body: activated.billingOnly
+      ? "Thanks! You can start billing."
+      : activated.canGoLive
+        ? "Your shop is live. Add products to start getting orders."
+        : "Thanks! Your shop will go live once approved.",
     link: "/shop",
   });
   try {
@@ -695,8 +815,8 @@ export async function acceptAgreement(token: string, input: { name: string; code
   } catch (err) {
     console.error("[agreement] signed copy email failed", err instanceof Error ? err.message : err);
   }
-  // The shop is live: the owner's account is ready, so send the welcome with their login details.
-  if (activated.canGoLive && activated.ownerUserId) await releaseWelcome(activated.ownerUserId);
+  // The shop is live (or, billing only, ready to bill): the owner's account is ready, so send the welcome with their login details.
+  if ((activated.canGoLive || activated.billingOnly) && activated.ownerUserId) await releaseWelcome(activated.ownerUserId);
   return { signed: true, activated: activated.canGoLive };
 }
 
@@ -738,13 +858,16 @@ export async function agreementPdfFor(actor: SessionUser, shopId: string) {
   return { pdf, filename: pdfName(terms, ag.status === "ACCEPTED") };
 }
 
-/** Summary for admin / dealer / owner screens. */
+/** Summary for admin / dealer / owner screens: the newest agreement (a draft under review counts) and the version out for signing. */
 export async function agreementSummary(shopId: string) {
-  const ag = await db.shopAgreement.findFirst({
-    where: { shopId, status: { in: ["PENDING", "ACCEPTED"] } },
+  const list = await db.shopAgreement.findMany({
+    where: { shopId, status: { in: ["DRAFT", "PENDING", "ACCEPTED"] } },
     orderBy: { createdAt: "desc" },
+    take: 3,
   });
+  const ag = list[0];
   if (!ag) return null;
+  const sent = list.find((x) => x.status === "PENDING" && x.id !== ag.id) ?? null;
   return {
     number: ag.number,
     status: ag.status,
@@ -753,5 +876,8 @@ export async function agreementSummary(shopId: string) {
     acceptedAt: ag.acceptedAt,
     acceptedName: ag.acceptedName,
     acceptedIp: ag.acceptedIp,
+    details: await detailsOf(ag.details),
+    /** While a revised draft is being prepared, the earlier version the owner can still sign. */
+    previous: sent ? { number: sent.number, sentAt: sent.sentAt } : null,
   };
 }

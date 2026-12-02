@@ -58,7 +58,7 @@ export default async function DealerShopPage({ params }: { params: Promise<{ id:
         }
       />
 
-      {(!shop.agreementAcceptedAt || agreement) && <AgreementCard shopId={shop.id} agreement={agreement} hasOwner={!!shop.owner?.user.email} />}
+      {(!shop.agreementAcceptedAt || agreement) && <AgreementCard shopId={shop.id} agreement={agreement} hasOwner={!!shop.owner?.user.email} billingOnly={shop.mode === "BILLING"} />}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Delivered orders" value={delivered._count} icon={CheckCircle2} tone="success" />

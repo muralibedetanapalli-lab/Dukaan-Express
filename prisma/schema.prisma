@@ -1218,6 +1218,7 @@ model Badge {
 }
 
 enum AgreementStatus {
+  DRAFT // prepared at onboarding; an admin fills in the details, previews and sends it
   PENDING
   ACCEPTED
   VOID
@@ -1231,10 +1232,13 @@ model ShopAgreement {
   shop              Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
   number            String          @unique // e.g. AGR-2026-7KQ2MX
   status            AgreementStatus @default(PENDING)
-  tokenHash         String          @unique
+  tokenHash         String?         @unique // set when sent
   sentTo            String
-  sentAt            DateTime        @default(now())
-  terms             Json
+  sentAt            DateTime?
+  /// What the admin chose for this shop (term, start date, fee, notice…). Filled into the template placeholders.
+  details           Json?
+  terms             Json? // frozen when sent
+  sentById          String?
   acceptedAt        DateTime?
   acceptedName      String?
   acceptedIp        String?
