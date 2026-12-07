@@ -2,7 +2,7 @@ import "server-only";
 import { db } from "@/server/db";
 
 /**
- * Read-only feeds for Metech ERP (Metech Solutions' accounting + CRM), pulled server-to-server with
+ * Read-only feeds for Veloft One (Veloft Private Limited's accounting + CRM), pulled server-to-server with
  * ERP_API_KEY. Two feeds:
  *   parties — shops, shop owners, dealers, riders and customers (become CRM contacts/companies)
  *   events  — money events (delivered orders, refunds, shop settlements, dealer payouts,

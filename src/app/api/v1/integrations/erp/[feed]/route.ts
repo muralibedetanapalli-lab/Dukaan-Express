@@ -21,7 +21,7 @@ const zQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(200),
 });
 
-/** Read-only feeds for Metech ERP: GET /api/v1/integrations/erp/parties and /events. */
+/** Read-only feeds for Veloft One: GET /api/v1/integrations/erp/parties and /events. */
 export async function GET(req: NextRequest, ctx: { params: Promise<{ feed: string }> }) {
   try {
     if (!rateLimit(`erp-feed:${clientIp(req)}`, 120, 60_000).ok) throw new AppError(429, "RATE_LIMITED", "Too many requests");
