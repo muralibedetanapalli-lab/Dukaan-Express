@@ -232,6 +232,12 @@ export async function updateOwner(
 ) {
   const u = await db.user.findFirst({ where: { id: userId, role: "SHOP_OWNER" } });
   if (!u) throw notFound("Shop owner");
+  if (input.email) input = { ...input, email: input.email.toLowerCase() };
+  const contact = [input.email && input.email !== u.email ? { email: input.email } : null, input.phone && input.phone !== u.phone ? { phone: input.phone } : null].filter(
+    (x) => x !== null,
+  );
+  if (contact.length && (await db.user.findFirst({ where: { id: { not: userId }, OR: contact } })))
+    throw conflict("Another account already uses this email or phone");
   const updated = await db.user.update({
     where: { id: userId },
     data: {
@@ -240,7 +246,10 @@ export async function updateOwner(
       ...(input.status && input.status !== u.status ? { sessionVersion: { increment: 1 } } : {}),
     },
   });
-  await audit(actorOf(actor), "owner.update", "User", userId, { before: { status: u.status }, after: input });
+  await audit(actorOf(actor), "owner.update", "User", userId, {
+    before: { name: u.name, email: u.email, phone: u.phone, status: u.status },
+    after: input,
+  });
   return updated;
 }
 

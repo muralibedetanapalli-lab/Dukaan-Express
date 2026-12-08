@@ -5,7 +5,7 @@ import { PageHeader } from "@/components/shared/misc";
 import { Pill } from "@/components/shared/status-badge";
 import { ActionButton } from "@/components/admin/action-button";
 import { fmtAgo } from "@/lib/format";
-import { CreateOwnerButton } from "./owner-dialog";
+import { CreateOwnerButton, EditOwnerButton } from "./owner-dialog";
 
 export const metadata = { title: "Shop owners" };
 
@@ -48,6 +48,7 @@ export default async function OwnersPage() {
                   <Pill tone={o.user.status === "ACTIVE" ? "success" : "neutral"}>{o.user.status.toLowerCase()}</Pill>
                 </TableCell>
                 <TableCell className="space-x-2 text-right">
+                  <EditOwnerButton owner={{ id: o.user.id, name: o.user.name ?? "", email: o.user.email ?? "", phone: o.user.phone ?? "" }} />
                   <ActionButton
                     path={`/admin/owners/${o.user.id}`}
                     body={{ action: "reset_password" }}

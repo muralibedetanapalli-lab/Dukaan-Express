@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Copy, Loader2, Plus } from "lucide-react";
+import { Copy, Loader2, Pencil, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -105,6 +105,84 @@ export function CreateOwnerButton({ shops }: { shops: { id: string; name: string
               </Button>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+type OwnerDetails = { id: string; name: string; email: string; phone: string };
+
+/** Edit an owner's name, login email and mobile. `id` is the owner's user id. */
+export function EditOwnerButton({ owner }: { owner: OwnerDetails }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [v, setV] = useState(owner);
+  const [busy, setBusy] = useState(false);
+  const emailChanged = v.email.trim().toLowerCase() !== owner.email.toLowerCase();
+
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          setV(owner);
+          setOpen(true);
+        }}
+      >
+        <Pencil /> Edit
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit shop owner</DialogTitle>
+            <DialogDescription>Change the owner&apos;s name, login email or mobile number.</DialogDescription>
+          </DialogHeader>
+          <form
+            className="grid gap-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              try {
+                await api(`/admin/owners/${owner.id}`, { method: "PATCH", body: { name: v.name.trim(), email: v.email.trim(), phone: v.phone } });
+                toast.success("Owner updated");
+                setOpen(false);
+                router.refresh();
+              } catch (err) {
+                toast.error(errorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <div className="grid gap-1.5">
+              <Label htmlFor="eo-name">Full name</Label>
+              <Input id="eo-name" value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} required minLength={2} maxLength={80} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor="eo-email">Email (login)</Label>
+                <Input id="eo-email" type="email" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} required />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="eo-phone">Mobile</Label>
+                <Input
+                  id="eo-phone"
+                  value={v.phone}
+                  onChange={(e) => setV({ ...v, phone: e.target.value.replace(/\D/g, "").slice(0, 10) })}
+                  required
+                  inputMode="numeric"
+                  pattern="[6-9][0-9]{9}"
+                  title="10-digit Indian mobile number"
+                />
+              </div>
+            </div>
+            {emailChanged && <p className="text-xs text-amber-700">The owner will sign in with the new email from now on. Let them know.</p>}
+            <Button type="submit" disabled={busy}>
+              {busy && <Loader2 className="animate-spin" />} Save changes
+            </Button>
+          </form>
         </DialogContent>
       </Dialog>
     </>
