@@ -1,11 +1,11 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Download } from "lucide-react";
+import { ChevronDown, Download, FileDown, FileSpreadsheet, FileText } from "lucide-react";
 import { getSessionUser } from "@/server/auth/session";
 import { billingReport, istDate, istDaysAgo } from "@/server/services/billing";
 import { billingScope } from "@/server/services/branches";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { ReportRange } from "./report-range";
@@ -40,11 +40,28 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           presets={{ week: istDaysAgo(6), month: `${istDate().slice(0, 8)}01`, d30: istDaysAgo(29) }}
           branches={multi ? { current: branch.name, all } : null}
         />
-        <Button asChild variant="outline" size="sm">
-          <Link href={`/api/v1/shop/billing/report?from=${r.from}&to=${r.to}${all ? "&branch=all" : ""}&format=csv`} prefetch={false}>
-            <Download className="size-4" /> Download Excel (CSV)
-          </Link>
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm">
+              <Download className="size-4" /> Download <ChevronDown className="size-3.5 opacity-60" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {(
+              [
+                ["xlsx", FileSpreadsheet, "Excel (.xlsx)"],
+                ["pdf", FileText, "PDF"],
+                ["csv", FileDown, "CSV (day by day)"],
+              ] as const
+            ).map(([format, Icon, label]) => (
+              <DropdownMenuItem key={format} asChild>
+                <a href={`/api/v1/shop/billing/report?from=${r.from}&to=${r.to}${all ? "&branch=all" : ""}&format=${format}`} download>
+                  <Icon className="size-4" /> {label}
+                </a>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
