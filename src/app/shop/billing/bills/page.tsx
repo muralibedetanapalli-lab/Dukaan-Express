@@ -22,6 +22,7 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
         name: shop.name,
         phone: shop.contactPhone,
         gstin: shop.gstNumber,
+        nonGst: shop.nonGst,
         footer: shop.receiptFooter,
         address: a ? [a.line1, a.line2, `${a.city} ${a.pincode}`].filter(Boolean).join(", ") : "",
       }}

@@ -9,10 +9,11 @@ import { computeQuote, type PricingConfig, type Quote } from "./pricing";
 import { eligibleShops } from "./location";
 import { getSettings, type PlatformSettings } from "./settings";
 
-export function pricingConfig(settings: PlatformSettings, shopCommissionBps: number | null): PricingConfig {
+/** Pricing for one shop. A shop that bills without GST (`nonGst`) charges no tax on its orders. */
+export function pricingConfig(settings: PlatformSettings, shopCommissionBps: number | null, nonGst = false): PricingConfig {
   return {
     delivery: settings.delivery,
-    tax: settings.tax,
+    tax: nonGst ? { ...settings.tax, enabled: false } : settings.tax,
     order: settings.order,
     coupons: settings.coupons,
     commissionBps: shopCommissionBps ?? settings.commission.defaultBps,
@@ -100,7 +101,7 @@ export async function getCartView(customerId: string, point: LatLng | null): Pro
     mrp: it.inventory.mrp,
     price: it.inventory.sellingPrice,
     quantity: it.quantity,
-    taxRateBps: it.inventory.product.category.taxRateBps ?? settings.tax.defaultRateBps,
+    taxRateBps: shopRow?.nonGst ? 0 : (it.inventory.product.category.taxRateBps ?? settings.tax.defaultRateBps),
   }));
   let coupon = null;
   let couponError: string | null = null;
@@ -110,7 +111,7 @@ export async function getCartView(customerId: string, point: LatLng | null): Pro
     if (res.ok) coupon = res.rule;
     else couponError = res.error;
   }
-  const quote = computeQuote(lines, pricingConfig(settings, shopRow?.commissionBps ?? null), {
+  const quote = computeQuote(lines, pricingConfig(settings, shopRow?.commissionBps ?? null, shopRow?.nonGst), {
     distanceKm: reach?.distanceKm ?? 2,
     coupon,
     couponError,

@@ -3,7 +3,7 @@
  * ESC/POS bytes for Bluetooth thermal printers (58 mm = 32 columns, 80 mm = 48 columns) or HTML for a browser print.
  */
 
-export type ReceiptShop = { name: string; address: string; phone: string; gstin: string | null; footer: string | null };
+export type ReceiptShop = { name: string; address: string; phone: string; gstin: string | null; footer: string | null; nonGst?: boolean };
 export type ReceiptBill = {
   number: number | null; // null while it waits to sync
   localRef: string;
@@ -67,8 +67,10 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
   L.push({ text: ascii(shop.name), align: "center", bold: true, big: true });
   for (const l of wrap(ascii(shop.address), width)) L.push({ text: l, align: "center" });
   if (shop.phone) L.push({ text: `Ph: ${shop.phone}`, align: "center" });
-  if (shop.gstin) L.push({ text: `GSTIN: ${shop.gstin}`, align: "center" });
+  // A shop billing without GST prints a Bill of Supply: no GSTIN, and says no GST is charged.
+  if (shop.gstin && !shop.nonGst) L.push({ text: `GSTIN: ${shop.gstin}`, align: "center" });
   L.push({ text: rule });
+  if (shop.nonGst) L.push({ text: "BILL OF SUPPLY", align: "center", bold: true });
   if (b.token) L.push({ text: `TOKEN ${b.token}`, align: "center", bold: true, big: true });
   L.push({ text: pair(b.number ? `Bill No: ${b.number}` : `Ref: ${b.localRef}`, ascii(when), width) });
   L.push({ text: pair(`Cashier: ${ascii(b.cashierName)}`.slice(0, width), "", width).trimEnd() });
@@ -91,6 +93,7 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
     L.push({ text: pair("Cash received", rs(b.cashReceived), width) });
     L.push({ text: pair("Change", rs(b.cashReceived - b.total), width) });
   }
+  if (shop.nonGst) L.push({ text: "No GST charged", align: "center" });
   L.push({ text: rule });
   for (const l of wrap(ascii(shop.footer || "Thank you! Visit again."), width)) L.push({ text: l, align: "center" });
   L.push({ text: "Powered by Dukaan Express", align: "center" });

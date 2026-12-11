@@ -264,6 +264,8 @@ model Shop {
   contactPhone        String
   contactEmail        String?
   gstNumber           String?
+  /// Bills without GST (Bill of Supply): for shops not registered for GST or on composition. No tax on online orders; receipts say so.
+  nonGst              Boolean        @default(false)
   logoUrl             String?
   coverUrl            String?
   approvalStatus      ApprovalStatus @default(PENDING)

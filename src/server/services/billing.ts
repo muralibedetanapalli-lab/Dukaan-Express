@@ -142,6 +142,7 @@ export async function billingContext(user: SessionUser) {
       name: shop.name,
       phone: branch.phone || shop.contactPhone,
       gstin: shop.gstNumber,
+      nonGst: shop.nonGst,
       address: branch.address || (a ? [a.line1, a.line2, `${a.city} ${a.pincode}`].filter(Boolean).join(", ") : ""),
       style: shop.billingStyle,
       tokensEnabled: shop.tokensEnabled,
@@ -501,6 +502,8 @@ export const zBillingSettings = z.object({
   billingStyle: z.enum(["PRODUCTS", "MENU"]).optional(),
   tokensEnabled: z.boolean().optional(),
   receiptFooter: z.string().trim().max(200).nullable().optional(),
+  /** Bills without GST (Bill of Supply). */
+  nonGst: z.boolean().optional(),
 });
 
 export async function updateBillingSettings(user: SessionUser, input: z.infer<typeof zBillingSettings>) {

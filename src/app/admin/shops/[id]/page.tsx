@@ -124,6 +124,7 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
               contactPhone: shop.contactPhone,
               contactEmail: shop.contactEmail ?? "",
               gstNumber: shop.gstNumber ?? "",
+              nonGst: shop.nonGst,
               logoUrl: shop.logoUrl,
               images: shop.images.map((i) => i.url),
               deliveryRadiusKm: String(shop.deliveryRadiusKm),

@@ -11,7 +11,7 @@ export default async function BillingSettingsPage() {
   return (
     <BillingSettingsClient
       owner={user.role === "SHOP_OWNER"}
-      settings={{ billingStyle: shop.billingStyle, tokensEnabled: shop.tokensEnabled, receiptFooter: shop.receiptFooter ?? "" }}
+      settings={{ billingStyle: shop.billingStyle, tokensEnabled: shop.tokensEnabled, receiptFooter: shop.receiptFooter ?? "", nonGst: shop.nonGst }}
     />
   );
 }

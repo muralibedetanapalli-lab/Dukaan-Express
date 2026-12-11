@@ -24,7 +24,7 @@ export function BillSummary({ quote, title = "Bill details" }: { quote: QuoteLik
       {quote.itemDiscount > 0 && <Row label="Product discount" value={`−${formatINR(quote.itemDiscount)}`} accent />}
       {quote.couponDiscount > 0 && <Row label={`Coupon${quote.couponCode ? ` (${quote.couponCode})` : ""}`} value={`−${formatINR(quote.couponDiscount)}`} accent />}
       <Row label="Delivery fee" value={quote.deliveryFee === 0 ? "FREE" : formatINR(quote.deliveryFee)} accent={quote.deliveryFee === 0} />
-      <Row label={quote.taxInclusive ? "Taxes (included in prices)" : "Taxes"} value={formatINR(quote.taxAmount)} muted={quote.taxInclusive} />
+      {quote.taxAmount > 0 && <Row label={quote.taxInclusive ? "Taxes (included in prices)" : "Taxes"} value={formatINR(quote.taxAmount)} muted={quote.taxInclusive} />}
       <Separator className="my-2" />
       <div className="flex items-center justify-between text-base font-bold">
         <span>To pay</span>

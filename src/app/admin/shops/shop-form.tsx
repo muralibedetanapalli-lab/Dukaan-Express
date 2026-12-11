@@ -28,6 +28,7 @@ export interface ShopFormValue {
   contactPhone: string;
   contactEmail: string;
   gstNumber: string;
+  nonGst: boolean;
   logoUrl: string | null;
   images: string[];
   deliveryRadiusKm: string;
@@ -56,6 +57,7 @@ export const blankShop: ShopFormValue = {
   contactPhone: "",
   contactEmail: "",
   gstNumber: "",
+  nonGst: false,
   logoUrl: null,
   images: [],
   deliveryRadiusKm: "5",
@@ -127,6 +129,7 @@ export function ShopForm({
         contactPhone: v.contactPhone,
         contactEmail: v.contactEmail || null,
         gstNumber: v.gstNumber || null,
+        nonGst: v.nonGst,
         logoUrl: v.logoUrl,
         images: v.images,
         deliveryRadiusKm: Number(v.deliveryRadiusKm),
@@ -261,6 +264,12 @@ export function ShopForm({
           )}
           <F label="GST number (optional)">
             <Input value={v.gstNumber} onChange={(e) => set("gstNumber", e.target.value.toUpperCase())} maxLength={15} placeholder="29ABCDE1234F1Z5" />
+          </F>
+          <F label="GST on bills">
+            <label className="flex h-9 items-center gap-2 text-sm">
+              <input type="checkbox" checked={v.nonGst} onChange={(e) => set("nonGst", e.target.checked)} />
+              Bills without GST (Bill of Supply)
+            </label>
           </F>
           <F label="Mobile number *">
             <Input value={v.contactPhone} onChange={(e) => set("contactPhone", e.target.value.replace(/\D/g, "").slice(0, 10))} required inputMode="numeric" />

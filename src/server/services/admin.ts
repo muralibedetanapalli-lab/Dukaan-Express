@@ -43,6 +43,8 @@ export const zShopInput = z.object({
     .optional()
     .nullable()
     .or(z.literal("").transform(() => null)),
+  /** Bills without GST (Bill of Supply). */
+  nonGst: z.boolean().optional(),
   logoUrl: z.string().max(500).optional().nullable(),
   coverUrl: z.string().max(500).optional().nullable(),
   images: z.array(z.string().max(500)).max(10).optional(),
@@ -91,6 +93,7 @@ export async function createShop(actor: SessionUser, input: ShopInput, opts: { d
       contactPhone: input.contactPhone,
       contactEmail: input.contactEmail ?? null,
       gstNumber: input.gstNumber ?? null,
+      nonGst: input.nonGst ?? false,
       logoUrl: input.logoUrl ?? null,
       coverUrl: input.coverUrl ?? null,
       deliveryRadiusKm: input.deliveryRadiusKm,

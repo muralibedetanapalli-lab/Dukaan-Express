@@ -92,7 +92,7 @@ export async function placeOrder(customer: { userId: string; customerId: string 
     mrp: it.inventory.mrp,
     price: it.inventory.sellingPrice,
     quantity: it.quantity,
-    taxRateBps: it.inventory.product.category.taxRateBps ?? settings.tax.defaultRateBps,
+    taxRateBps: shop.nonGst ? 0 : (it.inventory.product.category.taxRateBps ?? settings.tax.defaultRateBps),
   }));
   const subtotal = lines.reduce((s, l) => s + l.price * l.quantity, 0);
   let coupon: { couponId: string; rule: Parameters<typeof computeQuote>[2]["coupon"] } | null = null;
@@ -101,7 +101,7 @@ export async function placeOrder(customer: { userId: string; customerId: string 
     if (!c.ok) throw unprocessableOrder("COUPON_INVALID", c.error);
     coupon = { couponId: c.couponId, rule: c.rule };
   }
-  const quote = computeQuote(lines, pricingConfig(settings, shop.commissionBps), {
+  const quote = computeQuote(lines, pricingConfig(settings, shop.commissionBps, shop.nonGst), {
     distanceKm: reach.distanceKm,
     coupon: coupon?.rule ?? null,
     noDeliveryFee: noDeliveryFee(shop.deliveryMode),
@@ -555,7 +555,7 @@ export async function reviewModification(modId: string, actor: OrderActor, appro
     }
     const items = await tx.orderItem.findMany({ where: { orderId: order.id } });
     const shop = await tx.shop.findUniqueOrThrow({ where: { id: order.shopId } });
-    const cfg = pricingConfig(settings, null);
+    const cfg = pricingConfig(settings, null, shop.nonGst);
     cfg.commissionBps = order.commissionBps;
     cfg.order = { minOrderAmount: 0 };
     // Keep the original coupon discount (capped to the new subtotal) and original delivery fee.

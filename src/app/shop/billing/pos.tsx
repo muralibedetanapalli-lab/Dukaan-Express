@@ -276,7 +276,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
   async function print(r: ReceiptBill) {
     const printer = loadPrinter();
     const width = printer.width === 80 ? 48 : 32;
-    const shopR = { name: ctx.shop.name, address: ctx.shop.address, phone: ctx.shop.phone, gstin: ctx.shop.gstin, footer: ctx.shop.footer };
+    const shopR = { name: ctx.shop.name, address: ctx.shop.address, phone: ctx.shop.phone, gstin: ctx.shop.gstin, footer: ctx.shop.footer, nonGst: ctx.shop.nonGst };
     const body = receiptLines(shopR, { ...r, localRef: r.localRef.slice(0, 8).toUpperCase() }, width);
     if (canUseBluetooth() && printer.address) {
       try {
@@ -292,7 +292,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
   }
 
   function share(r: ReceiptBill) {
-    const shopR = { name: ctx.shop.name, address: ctx.shop.address, phone: ctx.shop.phone, gstin: ctx.shop.gstin, footer: ctx.shop.footer };
+    const shopR = { name: ctx.shop.name, address: ctx.shop.address, phone: ctx.shop.phone, gstin: ctx.shop.gstin, footer: ctx.shop.footer, nonGst: ctx.shop.nonGst };
     const text = receiptText(receiptLines(shopR, { ...r, localRef: r.localRef.slice(0, 8).toUpperCase() }, 32));
     const phone = (r.customerPhone ?? "").replace(/\D/g, "");
     const url = `https://wa.me/${phone ? (phone.length === 10 ? `91${phone}` : phone) : ""}?text=${encodeURIComponent("```\n" + text + "\n```")}`;

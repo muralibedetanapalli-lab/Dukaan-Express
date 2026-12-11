@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { canUseBluetooth, loadPrinter, pairedPrinters, printBytes, savePrinter, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
 import { printReceiptInBrowser, receiptEscPos, toBase64 } from "@/lib/pos/receipt";
 
-type S = { billingStyle: "PRODUCTS" | "MENU"; tokensEnabled: boolean; receiptFooter: string };
+type S = { billingStyle: "PRODUCTS" | "MENU"; tokensEnabled: boolean; receiptFooter: string; nonGst: boolean };
 
 export function BillingSettingsClient({ owner, settings }: { owner: boolean; settings: S }) {
   const router = useRouter();
@@ -71,7 +71,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
     try {
       await api("/shop/billing/settings", {
         method: "PATCH",
-        body: { billingStyle: s.billingStyle, tokensEnabled: s.tokensEnabled, receiptFooter: s.receiptFooter.trim() || null },
+        body: { billingStyle: s.billingStyle, tokensEnabled: s.tokensEnabled, receiptFooter: s.receiptFooter.trim() || null, nonGst: s.nonGst },
       });
       toast.success("Saved");
       router.refresh();
@@ -190,6 +190,13 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
         <label className="flex items-center justify-between gap-3 text-sm">
           <span>Print a token number on each bill (resets daily)</span>
           <Switch checked={s.tokensEnabled} disabled={!owner} onCheckedChange={(v) => setS({ ...s, tokensEnabled: v })} />
+        </label>
+        <label className="flex items-center justify-between gap-3 text-sm">
+          <span>
+            Bills without GST (Bill of Supply)
+            <span className="block text-xs text-muted-foreground">For shops not registered for GST or on the composition scheme. Bills say &quot;Bill of Supply&quot;, the GSTIN isn&apos;t printed, and no GST is added to online orders.</span>
+          </span>
+          <Switch checked={s.nonGst} disabled={!owner} onCheckedChange={(v) => setS({ ...s, nonGst: v })} />
         </label>
         <div className="space-y-1.5">
           <Label htmlFor="footer" className="text-xs">
