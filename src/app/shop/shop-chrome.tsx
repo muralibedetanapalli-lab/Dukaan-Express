@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowLeftRight, Boxes, Calculator, ChevronsUpDown, ClipboardList, IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
+import { ArrowLeftRight, Boxes, Calculator, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -33,13 +33,15 @@ const ITEMS = {
   branches: { href: "/shop/branches", label: "Branches", icon: MapPin },
   bulk: { href: "/shop/bulk", label: "Bulk", icon: Warehouse },
   earnings: { href: "/shop/earnings", label: "Earnings", icon: IndianRupee },
+  // Invoices from Dukaan Express (Veloft) to the shop, read from Veloft One.
+  invoices: { href: "/shop/invoices", label: "Invoices", icon: FileText },
   settings: { href: "/shop/settings", label: "Settings", icon: Settings },
 };
 /** What the shop panel shows depends on how the shop uses Dukaan: online orders, counter billing or both. */
 const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
-  ONLINE: [ITEMS.home, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings, ITEMS.settings],
-  BILLING: [ITEMS.billing, ITEMS.stock, ITEMS.accounts, ITEMS.branches, ITEMS.settings],
-  BOTH: [ITEMS.home, ITEMS.orders, ITEMS.billing, ITEMS.inventory, ITEMS.accounts, ITEMS.bulk, ITEMS.earnings, ITEMS.settings],
+  ONLINE: [ITEMS.home, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings, ITEMS.invoices, ITEMS.settings],
+  BILLING: [ITEMS.billing, ITEMS.stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings],
+  BOTH: [ITEMS.home, ITEMS.orders, ITEMS.billing, ITEMS.inventory, ITEMS.accounts, ITEMS.bulk, ITEMS.earnings, ITEMS.invoices, ITEMS.settings],
 };
 const MOBILE_SLOTS = 6;
 
@@ -49,15 +51,15 @@ function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch
   const billing = (owner: boolean) => billingLinks(owner, ownMenu, multiBranch).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
   if (cashier) return [{ items: billing(false) }];
   const online = [{ ...ITEMS.home, exact: true }, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings];
-  if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.settings] }];
+  if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.invoices, ITEMS.settings] }];
   if (mode === "BILLING") {
     const stock = multiBranch ? [{ ...ITEMS.stock, exact: true }, ITEMS.transfers] : [ITEMS.stock];
-    return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [...stock, ITEMS.accounts, ITEMS.branches, ITEMS.settings] }];
+    return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [...stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings] }];
   }
   return [
     { title: "Online", items: online },
     { title: "Billing", items: billing(true) },
-    { title: "Shop", items: [ITEMS.accounts, ITEMS.settings] },
+    { title: "Shop", items: [ITEMS.accounts, ITEMS.invoices, ITEMS.settings] },
   ];
 }
 
