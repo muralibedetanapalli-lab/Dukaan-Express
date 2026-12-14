@@ -73,7 +73,9 @@ export default async function AdminShopsPage({ searchParams }: { searchParams: P
                     <ProductThumb src={s.logoUrl} alt="" className="size-9" />
                     <span>
                       <span className="block font-semibold text-primary hover:underline">{s.name}</span>
-                      <span className="text-xs text-muted-foreground">{s.category?.name}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {s.mode === "BILLING" ? "Billing only" : s.category?.name}
+                      </span>
                     </span>
                   </Link>
                 </TableCell>
@@ -81,10 +83,22 @@ export default async function AdminShopsPage({ searchParams }: { searchParams: P
                 <TableCell className="text-xs">
                   {s.address?.city} {s.address?.pincode}
                 </TableCell>
-                <TableCell className="text-right">{s.deliveryRadiusKm} km</TableCell>
-                <TableCell className="text-right">{bpsToPercent(s.commissionBps ?? settings.commission.defaultBps)}</TableCell>
-                <TableCell className="text-right">{s._count.inventory}</TableCell>
-                <TableCell className="text-right">{s._count.orders}</TableCell>
+                {/* Billing-only shops take no online orders: no delivery radius, commission or orders. */}
+                {s.mode === "BILLING" ? (
+                  <>
+                    <TableCell className="text-right text-xs text-muted-foreground">—</TableCell>
+                    <TableCell className="text-right text-xs text-muted-foreground">—</TableCell>
+                    <TableCell className="text-right text-xs text-muted-foreground">—</TableCell>
+                    <TableCell className="text-right text-xs text-muted-foreground">—</TableCell>
+                  </>
+                ) : (
+                  <>
+                    <TableCell className="text-right">{s.deliveryRadiusKm} km</TableCell>
+                    <TableCell className="text-right">{bpsToPercent(s.commissionBps ?? settings.commission.defaultBps)}</TableCell>
+                    <TableCell className="text-right">{s._count.inventory}</TableCell>
+                    <TableCell className="text-right">{s._count.orders}</TableCell>
+                  </>
+                )}
                 <TableCell>
                   <div className="flex flex-col items-start gap-1">
                     <Pill tone={s.approvalStatus === "APPROVED" ? "success" : s.approvalStatus === "PENDING" ? "warning" : "danger"}>{s.approvalStatus.toLowerCase()}</Pill>

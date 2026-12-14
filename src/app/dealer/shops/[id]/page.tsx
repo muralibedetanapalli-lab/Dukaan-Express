@@ -82,8 +82,14 @@ export default async function DealerShopPage({ params }: { params: Promise<{ id:
             {shop.address ? `${shop.address.line1}${shop.address.line2 ? `, ${shop.address.line2}` : ""}, ${shop.address.city} ${shop.address.pincode}` : "—"}
           </KeyValue>
           <KeyValue label="Shop mobile">{shop.contactPhone}</KeyValue>
-          <KeyValue label="Delivery radius">{shop.deliveryRadiusKm} km</KeyValue>
-          <KeyValue label="Platform commission">{bpsToPercent(shop.commissionBps ?? settings.commission.defaultBps)}</KeyValue>
+          {shop.mode === "BILLING" ? (
+            <KeyValue label="Platform commission">None (billing only)</KeyValue>
+          ) : (
+            <>
+              <KeyValue label="Delivery radius">{shop.deliveryRadiusKm} km</KeyValue>
+              <KeyValue label="Platform commission">{bpsToPercent(shop.commissionBps ?? settings.commission.defaultBps)}</KeyValue>
+            </>
+          )}
           <KeyValue label="GSTIN">{shop.gstNumber ?? "—"}</KeyValue>
         </Card>
       </div>

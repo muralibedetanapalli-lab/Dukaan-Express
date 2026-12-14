@@ -51,6 +51,8 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
     db.serviceArea.findMany({ where: { dealerId: { not: null } }, select: { id: true, city: true, pincodes: true, dealerId: true } }),
     agreementSummary(id),
   ]);
+  // Billing-only shops: counter bills instead of online orders (no commission on them).
+  const bills = shop.mode === "BILLING" ? await db.bill.aggregate({ where: { shopId: id, status: "PAID" }, _sum: { total: true }, _count: true }) : null;
   const regionDealer = shop.address ? (regionFor(areas, shop.address) as (typeof areas)[number] | null)?.dealerId ?? null : null;
   const a = shop.address;
 
@@ -103,14 +105,22 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
       />
       {shop.rejectionReason && shop.approvalStatus === "REJECTED" && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-800">Rejected: {shop.rejectionReason}</p>}
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      {bills ? (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+          <StatCard label="Counter bills" value={bills._count} />
+          <StatCard label="Billing sales" value={formatINR(bills._sum.total ?? 0, { compact: true })} />
+          <StatCard label="Commission" value="—" hint="Billing only: no commission" />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatCard label="Orders" value={perf._count} />
         <StatCard label="Delivered" value={delivered} />
         <StatCard label="Acceptance" value={perf._count ? `${Math.round(((perf._count - rejected) / perf._count) * 100)}%` : "—"} />
         <StatCard label="Sales" value={formatINR(perf._sum.total ?? 0, { compact: true })} />
         <StatCard label="Commission" value={formatINR(perf._sum.commissionAmount ?? 0, { compact: true })} hint={bpsToPercent(shop.commissionBps ?? settings.commission.defaultBps)} />
         <StatCard label="Rating" value={shop.ratingCount ? `★ ${shop.rating.toFixed(1)}` : "—"} hint={`${shop.ratingCount} reviews`} />
-      </div>
+        </div>
+      )}
 
       <Tabs defaultValue="details">
         <TabsList>
