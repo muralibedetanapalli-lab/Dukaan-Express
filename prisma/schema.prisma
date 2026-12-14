@@ -1371,6 +1371,8 @@ model ShopStaff {
   shop        Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
   branchId    String? // the branch they bill at; null = the main branch
   branch      ShopBranch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  canBill     Boolean     @default(true) // counter billing at their outlet
+  canStock    Boolean     @default(false) // inventory and transfers at their outlet (e.g. a central kitchen)
   createdById String?
   createdAt   DateTime    @default(now())
 
@@ -1537,6 +1539,8 @@ model StockItem {
   lowStockAt    Float?
   lastCost      Int? // paise per unit, from the last purchase
   sellPrice     Int? // paise per unit; kiranas bill items that have a price
+  /// RAW: ingredients and supplies. MENU: sold on the outlet's menu from this stock (e.g. sent by a central kitchen).
+  kind          StockKind           @default(RAW)
   createdAt     DateTime            @default(now())
   updatedAt     DateTime            @updatedAt
   deletedAt     DateTime?
@@ -1600,6 +1604,11 @@ model ShopBranch {
   @@index([shopId, deletedAt])
 }
 
+enum StockKind {
+  RAW // raw material
+  MENU // menu item
+}
+
 enum TransferStatus {
   SENT // left the sending branch, on the way
   RECEIVED // the receiving branch confirmed what arrived
@@ -1617,6 +1626,8 @@ model StockTransfer {
   toBranchId     String?
   toBranch       ShopBranch?         @relation("TransferToBranch", fields: [toBranchId], references: [id], onDelete: Cascade)
   status         TransferStatus      @default(SENT)
+  /// MENU: the items go straight onto the receiving outlet's menu (received on sending). RAW: the outlet confirms what arrived.
+  kind           StockKind           @default(RAW)
   note           String?
   sentById       String
   sentByName     String?
@@ -1643,6 +1654,7 @@ model StockTransferItem {
   name             String
   unit             String
   quantitySent     Float
+  sellPrice        Int? // menu transfers: price per unit on the receiving outlet's menu
   quantityReceived Float? // less than sent = short / damaged on the way
 
   @@index([transferId])

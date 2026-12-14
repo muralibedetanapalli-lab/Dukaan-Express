@@ -4,6 +4,7 @@ import { ArrowLeftRight, MapPin } from "lucide-react";
 import { getSessionUser } from "@/server/auth/session";
 import { billingShopFor } from "@/server/services/billing";
 import { stockOverview, STOCK_UNITS } from "@/server/services/stock";
+import { canStock } from "@/server/services/staff-access";
 import { PageHeader } from "@/components/shared/misc";
 import { Button } from "@/components/ui/button";
 import { StockClient } from "./stock-client";
@@ -13,6 +14,8 @@ export const dynamic = "force-dynamic";
 
 export default async function StockPage() {
   const user = (await getSessionUser())!;
+  // Counter logins only receive transfers; the rest of Inventory is for the owner and kitchen / store logins.
+  if (!canStock(user)) redirect("/shop/stock/transfers");
   const shop = await billingShopFor(user).catch(() => null);
   // Shops that also sell online keep one shared product list (with stock) in the regular Inventory.
   if (!shop || shop.mode !== "BILLING") redirect("/shop/inventory");
@@ -41,18 +44,19 @@ export default async function StockPage() {
         <p className="mb-3 flex items-start gap-1.5 text-sm text-muted-foreground">
           <MapPin className="mt-0.5 size-4 shrink-0 text-primary" />
           <span>
-            Stock at <b className="text-foreground">{branch.name}</b>. Switch branch in the menu to see another branch.
+            Stock at <b className="text-foreground">{branch.name}</b>.{user.role === "SHOP_OWNER" ? " Switch branch in the menu to see another branch." : ""}
           </span>
         </p>
       )}
       <StockClient
         owner={user.role === "SHOP_OWNER"}
+        manage={canStock(user)}
         kirana={shop.billingStyle !== "MENU"}
         units={[...STOCK_UNITS]}
         categories={categories.map((c) => ({
           id: c.id,
           name: c.name,
-          items: c.items.map((i) => ({ id: i.id, name: i.name, unit: i.unit, quantity: i.quantity, lowStockAt: i.lowStockAt, lastCost: i.lastCost, sellPrice: i.sellPrice })),
+          items: c.items.map((i) => ({ id: i.id, name: i.name, unit: i.unit, quantity: i.quantity, lowStockAt: i.lowStockAt, lastCost: i.lastCost, sellPrice: i.sellPrice, kind: i.kind })),
         }))}
       />
     </div>

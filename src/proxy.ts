@@ -41,8 +41,9 @@ export async function proxy(req: NextRequest) {
   if (!rule.roles.includes(session.role)) {
     return NextResponse.redirect(new URL(HOME[session.role], req.url));
   }
-  // Cashiers only bill: keep them inside the billing screens.
-  if (session.role === "CASHIER" && !(pathname === "/shop/billing" || pathname.startsWith("/shop/billing/"))) {
+  // Outlet staff stay inside billing and inventory (each screen checks what their login includes).
+  const staffArea = (p: string) => pathname === p || pathname.startsWith(p + "/");
+  if (session.role === "CASHIER" && !staffArea("/shop/billing") && !staffArea("/shop/stock")) {
     return NextResponse.redirect(new URL(HOME.CASHIER, req.url));
   }
   return NextResponse.next();

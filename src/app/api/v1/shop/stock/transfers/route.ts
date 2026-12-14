@@ -3,4 +3,4 @@ import { listTransfers, sendTransfer, zTransfer } from "@/server/services/branch
 
 export const GET = api({ roles: ["SHOP_OWNER", "CASHIER"] }, async ({ user }) => listTransfers(user));
 /** Send stock from the current branch to another branch. */
-export const POST = api({ roles: ["SHOP_OWNER"], body: zTransfer }, async ({ user, body }) => sendTransfer(user, body));
+export const POST = api({ roles: ["SHOP_OWNER", "CASHIER"], body: zTransfer }, async ({ user, body }) => sendTransfer(user, body));

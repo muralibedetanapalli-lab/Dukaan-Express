@@ -13,7 +13,7 @@ const TABS = [
   { href: "/shop/billing/khata", label: "Khata", icon: BookUser, who: "all", menuOnly: false },
   { href: "/shop/billing/day", label: "Close day", icon: CalendarCheck, who: "all", menuOnly: false },
   { href: "/shop/billing/expenses", label: "Expenses", icon: Wallet, who: "cashier", menuOnly: false },
-  { href: "/shop/billing/staff", label: "Cashiers", icon: Users, who: "owner", menuOnly: false },
+  { href: "/shop/billing/staff", label: "Staff logins", icon: Users, who: "owner", menuOnly: false },
   { href: "/shop/billing/settings", label: "Printer & settings", icon: Printer, who: "all", menuOnly: false },
 ] as const;
 

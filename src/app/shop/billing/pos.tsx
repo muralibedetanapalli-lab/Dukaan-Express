@@ -539,7 +539,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
               <div className={cn("grid grid-cols-2 gap-2 sm:grid-cols-3 md:gap-3 xl:grid-cols-4 2xl:grid-cols-5", !menu && "hidden md:grid")}>
                 {shown.slice(0, 200).map((i) => {
                   const n = lines.find((l) => l.inventoryId === i.id)?.quantity ?? 0;
-                  const out = !menu && i.trackStock && i.stock <= 0;
+                  const out = i.trackStock && i.stock <= 0;
                   return (
                     <button
                       key={i.id}
@@ -554,10 +554,10 @@ export function Pos({ initial }: { initial: BillingContext }) {
                         {i.measure && <Scale className="mr-1 inline size-3.5 text-amber-600" aria-label="Sold by weight" />}
                         {i.name}
                       </span>
-                      {!menu && (
+                      {(!menu || i.trackStock) && (
                         <span className={cn("mt-1 text-xs", out ? "text-red-600" : "text-muted-foreground")}>
-                          {i.variant ?? i.unit}
-                          {i.trackStock ? ` · ${out ? "out of stock" : `${i.stock} left`}` : ""}
+                          {menu ? "" : (i.variant ?? i.unit)}
+                          {i.trackStock ? `${menu ? "" : " · "}${out ? "out of stock" : `${i.stock} left`}` : ""}
                         </span>
                       )}
                       <span className="mt-1 text-sm font-bold text-primary md:text-base">{formatINR(i.price)}</span>

@@ -35,6 +35,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
     return (
       <ShopChrome
         cashier
+        staff={{ bill: user.staffCanBill, stock: user.staffCanStock }}
         shop={{
           id: shop.id,
           name: shop.name,

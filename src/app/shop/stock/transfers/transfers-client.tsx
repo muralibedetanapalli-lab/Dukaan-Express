@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Loader2, Plus, Send, Trash2, Truck, Undo2 } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Loader2, Package, Plus, Send, Trash2, Truck, Undo2, UtensilsCrossed } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -14,21 +14,27 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { EmptyState } from "@/components/shared/misc";
 import { Pill } from "@/components/shared/status-badge";
 import { api, errorMessage } from "@/lib/api-client";
+import { cn } from "@/lib/utils";
+import { formatINR } from "@/lib/money";
 import type { TransferList } from "@/server/services/branches";
 
 type Transfer = TransferList["transfers"][number];
-type StockItem = { id: string; name: string; unit: string; quantity: number; category: string };
+type StockItem = { id: string; name: string; unit: string; quantity: number; category: string; kind: "RAW" | "MENU"; sellPrice: number | null };
+type Kind = "RAW" | "MENU";
 const q3 = (n: number) => Number(n.toFixed(3));
 const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
 export function TransfersClient({
   owner,
+  canSend,
   branch,
   others,
   items,
   transfers,
 }: {
   owner: boolean;
+  /** The owner, or a kitchen / store login: sends stock and calls it back. */
+  canSend: boolean;
   branch: { key: string; name: string };
   others: { key: string; name: string }[];
   items: StockItem[];
@@ -71,11 +77,13 @@ export function TransfersClient({
 
   return (
     <div className="space-y-6">
-      {owner && (
+      {canSend && (
         <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4">
           <div>
             <p className="font-semibold">Send stock from {branch.name}</p>
-            <p className="text-sm text-muted-foreground">Pick items and quantities. The other branch confirms what arrives.</p>
+            <p className="text-sm text-muted-foreground">
+              Raw materials: the other branch confirms what arrives. Menu items: go straight onto the other branch&apos;s menu with the quantity sent.
+            </p>
           </div>
           <Button
             onClick={() => {
@@ -109,7 +117,7 @@ export function TransfersClient({
       <Section icon={Truck} title="Sent, on the way" empty="Nothing sent from this branch is waiting.">
         {outgoing.map((t) => (
           <TransferCard key={t.id} t={t}>
-            {owner && (
+            {canSend && (
               <Button size="sm" variant="outline" onClick={() => cancel(t)} disabled={busy === t.id}>
                 {busy === t.id ? <Loader2 className="size-4 animate-spin" /> : <Undo2 className="size-4" />} Cancel
               </Button>
@@ -150,6 +158,11 @@ function TransferCard({ t, children }: { t: Transfer; children?: React.ReactNode
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-2 font-semibold">
             Transfer {t.number}
+            {t.kind === "MENU" && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                <UtensilsCrossed className="size-3" /> Menu items
+              </span>
+            )}
             {t.direction === "in" ? <ArrowDownToLine className="size-4 text-emerald-600" /> : <ArrowUpFromLine className="size-4 text-sky-600" />}
             <span className="text-sm font-normal text-muted-foreground">
               {t.from} → {t.to}
@@ -168,7 +181,10 @@ function TransferCard({ t, children }: { t: Transfer; children?: React.ReactNode
       <ul className="divide-y rounded-lg border text-sm">
         {t.items.map((i) => (
           <li key={i.id} className="flex justify-between gap-2 px-3 py-1.5">
-            <span className="truncate">{i.name}</span>
+            <span className="truncate">
+              {i.name}
+              {i.sellPrice != null && <span className="text-muted-foreground"> · {formatINR(i.sellPrice)} each</span>}
+            </span>
             <span className="tabular-nums">
               {i.received != null && i.received < i.sent ? (
                 <>
@@ -209,7 +225,8 @@ function SendDialog({
   onDone: () => void;
 }) {
   const [to, setTo] = useState(others.length === 1 ? others[0].key : "");
-  const [lines, setLines] = useState<{ id: string; qty: string }[]>([]);
+  const [kind, setKind] = useState<Kind>(items.some((i) => i.kind === "MENU") ? "MENU" : "RAW");
+  const [lines, setLines] = useState<{ id: string; qty: string; price: string }[]>([]);
   const [pick, setPick] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -217,16 +234,23 @@ function SendDialog({
   const left = items.filter((i) => !lines.some((l) => l.id === i.id));
   const bad = lines.find((l) => {
     const n = Number(l.qty);
-    return !(n > 0) || n > byId.get(l.id)!.quantity + 1e-9;
+    return !(n > 0) || n > byId.get(l.id)!.quantity + 1e-9 || (kind === "MENU" && !(Number(l.price) > 0));
   });
+  const priceOf = (i: StockItem) => (i.sellPrice ? String(i.sellPrice / 100) : "");
 
   async function send() {
     setBusy(true);
     try {
       const r = await api<{ number: number }>("/shop/stock/transfers", {
-        body: { to, items: lines.map((l) => ({ itemId: l.id, quantity: Number(l.qty) })), note: note.trim() || null },
+        body: {
+          to,
+          kind,
+          items: lines.map((l) => ({ itemId: l.id, quantity: Number(l.qty), sellPrice: kind === "MENU" ? Math.round(Number(l.price) * 100) : null })),
+          note: note.trim() || null,
+        },
       });
-      toast.success(`Transfer ${r.number} sent to ${others.find((o) => o.key === to)?.name}`);
+      const name = others.find((o) => o.key === to)?.name;
+      toast.success(kind === "MENU" ? `Transfer ${r.number}: on ${name}'s menu now` : `Transfer ${r.number} sent to ${name}`);
       onDone();
       onClose();
     } catch (e) {
@@ -259,6 +283,30 @@ function SendDialog({
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-1.5">
+            <Label>Send as</Label>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { k: "RAW", icon: Package, title: "Raw materials", hint: "Stock for the branch. They confirm what arrives." },
+                  { k: "MENU", icon: UtensilsCrossed, title: "Menu items", hint: "Ready to sell. Added to their menu with the quantity." },
+                ] as const
+              ).map((o) => (
+                <button
+                  key={o.k}
+                  type="button"
+                  onClick={() => setKind(o.k)}
+                  aria-pressed={kind === o.k}
+                  className={cn("rounded-lg border p-2.5 text-left text-sm transition", kind === o.k ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted")}
+                >
+                  <span className="flex items-center gap-1.5 font-semibold">
+                    <o.icon className="size-4 text-primary" /> {o.title}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">{o.hint}</span>
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="space-y-2">
             <Label>Items</Label>
             {lines.map((l) => {
@@ -283,6 +331,19 @@ function SendDialog({
                     aria-label={`${i.name} quantity`}
                   />
                   <span className="w-10 text-xs text-muted-foreground">{i.unit}</span>
+                  {kind === "MENU" && (
+                    <Input
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="any"
+                      value={l.price}
+                      onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, price: e.target.value } : x)))}
+                      className="w-24"
+                      placeholder="₹ each"
+                      aria-label={`${i.name} selling price`}
+                    />
+                  )}
                   <Button variant="ghost" size="icon" onClick={() => setLines((ls) => ls.filter((x) => x.id !== l.id))} aria-label={`Remove ${i.name}`}>
                     <Trash2 className="size-4" />
                   </Button>
@@ -293,7 +354,7 @@ function SendDialog({
               <Select
                 value={pick}
                 onValueChange={(v) => {
-                  setLines((ls) => [...ls, { id: v, qty: "" }]);
+                  setLines((ls) => [...ls, { id: v, qty: "", price: priceOf(byId.get(v)!) }]);
                   setPick("");
                 }}
               >

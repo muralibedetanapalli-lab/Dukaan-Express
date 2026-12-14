@@ -13,12 +13,19 @@ import { Switch } from "@/components/ui/switch";
 import { EmptyState } from "@/components/shared/misc";
 import { api, errorMessage } from "@/lib/api-client";
 
-type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null; branch: string; branchName: string };
+type Access = "BILLING" | "STOCK" | "BOTH";
+type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null; branch: string; branchName: string; access: Access };
 
-/** `branches` is empty for a one-branch shop (no branch pickers then). */
-export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; branches: { key: string; name: string }[]; current: string }) {
+const ACCESS: { value: Access; label: string; hint: string }[] = [
+  { value: "BILLING", label: "Billing only", hint: "Bills from the menu, today's bills, khata, close day." },
+  { value: "STOCK", label: "Inventory & transfers", hint: "For a central kitchen or store: stock in, use, and send to outlets. No billing." },
+  { value: "BOTH", label: "Billing + inventory", hint: "Both of the above at their outlet." },
+];
+
+/** `branches` is empty for a one-branch shop (no branch pickers then). `inventory`: the shop has the Inventory add-on. */
+export function StaffClient({ cashiers, branches, current, inventory }: { cashiers: C[]; branches: { key: string; name: string }[]; current: string; inventory: boolean }) {
   const router = useRouter();
-  const [f, setF] = useState({ name: "", email: "", phone: "", password: "", branch: current });
+  const [f, setF] = useState({ name: "", email: "", phone: "", password: "", branch: current, access: "BILLING" as Access });
   const [busy, setBusy] = useState<string | null>(null);
 
   async function add(e: React.FormEvent) {
@@ -26,12 +33,12 @@ export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; br
     setBusy("add");
     try {
       const r = await api<{ temporaryPassword: string | null }>("/shop/billing/cashiers", {
-        body: { name: f.name.trim(), email: f.email.trim(), phone: f.phone || null, password: f.password || null, branch: branches.length ? f.branch : null },
+        body: { name: f.name.trim(), email: f.email.trim(), phone: f.phone || null, password: f.password || null, branch: branches.length ? f.branch : null, access: f.access },
       });
-      toast.success(r.temporaryPassword ? `Cashier added. Password: ${r.temporaryPassword} (also emailed)` : "Cashier added. Login details emailed.", {
+      toast.success(r.temporaryPassword ? `Login added. Password: ${r.temporaryPassword} (also emailed)` : "Login added. Login details emailed.", {
         duration: 15000,
       });
-      setF({ name: "", email: "", phone: "", password: "", branch: current });
+      setF({ name: "", email: "", phone: "", password: "", branch: current, access: "BILLING" });
       router.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
@@ -44,7 +51,20 @@ export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; br
     setBusy(c.id + "move");
     try {
       await api(`/shop/billing/cashiers/${c.id}`, { body: { action: "move", branch } });
-      toast.success(`${c.name} now bills at ${branches.find((b) => b.key === branch)?.name}. They need to sign in again.`);
+      toast.success(`${c.name} now works at ${branches.find((b) => b.key === branch)?.name}. They need to sign in again.`);
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function setAccess(c: C, access: Access) {
+    setBusy(c.id + "access");
+    try {
+      await api(`/shop/billing/cashiers/${c.id}`, { body: { action: "access", access } });
+      toast.success(`${c.name}: ${ACCESS.find((a) => a.value === access)?.label}`);
       router.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
@@ -75,10 +95,10 @@ export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; br
     <div className="grid gap-4 md:grid-cols-[320px_minmax(0,1fr)]">
       <Card className="h-fit gap-3 p-4">
         <p className="flex items-center gap-2 font-semibold">
-          <UserPlus className="size-4 text-primary" /> Add a cashier
+          <UserPlus className="size-4 text-primary" /> Add a staff login
         </p>
         <p className="text-xs text-muted-foreground">
-          Cashiers can only bill, see today&apos;s bills, add expenses and close the day. They sign in with email and password.
+          Each login works at one outlet and sees only what you allow. They sign in with email and password at the staff login.
         </p>
         <form onSubmit={add} className="space-y-2">
           <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Name" required minLength={2} />
@@ -95,7 +115,7 @@ export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; br
           </div>
           {branches.length > 0 && (
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">Bills at</Label>
+              <Label className="text-xs text-muted-foreground">Outlet</Label>
               <Select value={f.branch} onValueChange={(v) => setF({ ...f, branch: v })}>
                 <SelectTrigger className="w-full">
                   <SelectValue />
@@ -110,18 +130,39 @@ export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; br
               </Select>
             </div>
           )}
+          <div className="space-y-1">
+            <Label className="text-xs text-muted-foreground">Access</Label>
+            <Select value={f.access} onValueChange={(v) => setF({ ...f, access: v as Access })}>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ACCESS.map((a) => (
+                  <SelectItem key={a.value} value={a.value} disabled={a.value !== "BILLING" && !inventory}>
+                    {a.label}
+                    {a.value !== "BILLING" && !inventory ? " (Inventory add-on)" : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">{ACCESS.find((a) => a.value === f.access)?.hint}</p>
+          </div>
           <Button type="submit" className="w-full" disabled={busy === "add"}>
-            {busy === "add" && <Loader2 className="size-4 animate-spin" />} Add cashier
+            {busy === "add" && <Loader2 className="size-4 animate-spin" />} Add login
           </Button>
         </form>
       </Card>
       <div className="space-y-2">
         {cashiers.length === 0 ? (
-          <EmptyState icon={Users} title="No cashiers yet" description="Add the people who bill at your counter. Each gets their own login." />
+          <EmptyState
+            icon={Users}
+            title="No staff logins yet"
+            description="Add a login for each counter (billing only) and, if you have one, your central kitchen (inventory & transfers)."
+          />
         ) : (
           cashiers.map((c) => (
-            <Card key={c.id} className="flex-row items-center gap-3 p-4">
-              <div className="min-w-0 flex-1 text-sm">
+            <Card key={c.id} className="flex-row flex-wrap items-center gap-3 p-4">
+              <div className="min-w-0 flex-1 basis-48 text-sm">
                 <p className="font-semibold">{c.name}</p>
                 <p className="truncate text-xs text-muted-foreground">
                   {c.email}
@@ -129,6 +170,18 @@ export function StaffClient({ cashiers, branches, current }: { cashiers: C[]; br
                   {c.lastLoginAt ? `last signed in ${new Date(c.lastLoginAt).toLocaleDateString("en-IN")}` : "never signed in"}
                 </p>
               </div>
+              <Select value={c.access} onValueChange={(v) => v !== c.access && setAccess(c, v as Access)} disabled={!!busy}>
+                <SelectTrigger size="sm" className="w-44" aria-label={`${c.name}'s access`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ACCESS.map((a) => (
+                    <SelectItem key={a.value} value={a.value} disabled={a.value !== "BILLING" && !inventory}>
+                      {a.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               {branches.length > 0 && (
                 <Select value={c.branch} onValueChange={(v) => v !== c.branch && move(c, v)} disabled={!!busy}>
                   <SelectTrigger size="sm" className="w-36" aria-label={`${c.name}'s branch`}>

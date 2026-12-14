@@ -1,4 +1,6 @@
+import { redirect } from "next/navigation";
 import { Receipt } from "lucide-react";
+import { canBill } from "@/server/services/staff-access";
 import { getSessionUser } from "@/server/auth/session";
 import { billingShopFor } from "@/server/services/billing";
 import { branchesOf } from "@/server/services/branches";
@@ -10,6 +12,8 @@ export const dynamic = "force-dynamic";
 
 export default async function BillingLayout({ children }: { children: React.ReactNode }) {
   const user = (await getSessionUser())!;
+  // A kitchen / store login without billing works in Inventory.
+  if (!canBill(user)) redirect("/shop/stock");
   let shop;
   try {
     shop = await billingShopFor(user);
@@ -30,7 +34,7 @@ export default async function BillingLayout({ children }: { children: React.Reac
       <BillingTabs
         owner={user.role === "SHOP_OWNER"}
         ownMenu={shop.mode === "BILLING" && shop.billingStyle === "MENU"}
-        transfers={(await branchesOf(shop)).length > 1 && shop.moduleInventory}
+        transfers={(await branchesOf(shop)).length > 1 && shop.moduleInventory && !(user.role === "CASHIER" && user.staffCanStock)}
         accounts={shop.moduleAccounts}
       />
       {children}

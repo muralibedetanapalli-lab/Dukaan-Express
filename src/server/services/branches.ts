@@ -7,7 +7,8 @@ import type { SessionUser } from "@/server/auth/session";
 import { zPhone } from "@/server/http";
 import { audit } from "./audit";
 import { billingShopFor } from "./billing";
-import { requireOutletRoom } from "./plan";
+import { requireModule, requireOutletRoom } from "./plan";
+import { requireStock } from "./staff-access";
 
 /**
  * Branches of a billing-only shop. Each branch has its own stock, counter, bills, cashiers, expenses and day close;
@@ -64,6 +65,20 @@ async function ownerScope(user: SessionUser) {
   const s = await billingScope(user);
   if (s.shop.mode !== "BILLING") throw forbidden("Branches are for billing-only shops");
   return s;
+}
+
+/** Any staff at their outlet: everyone can see and receive transfers sent to them. */
+async function transferScope(user: SessionUser) {
+  const s = await billingScope(user);
+  if (s.shop.mode !== "BILLING") throw forbidden("Branches are for billing-only shops");
+  requireModule(s.shop, "inventory");
+  return s;
+}
+
+/** Owners, and outlet logins that include inventory (e.g. the central kitchen): they send and call back stock. */
+async function stockScope(user: SessionUser) {
+  requireStock(user);
+  return transferScope(user);
 }
 
 // ───────────────────────────── Branches ─────────────────────────────
@@ -188,8 +203,7 @@ export async function moveCashier(user: SessionUser, cashierId: string, key: str
 const transferInclude = { items: { orderBy: { name: "asc" as const } }, fromBranch: { select: { name: true } }, toBranch: { select: { name: true } } };
 
 export async function listTransfers(user: SessionUser) {
-  const { shop, branch, branches } = await billingScope(user);
-  if (shop.mode !== "BILLING") throw forbidden("Branches are for billing-only shops");
+  const { shop, branch, branches } = await transferScope(user);
   const here = { OR: [{ fromBranchId: branch.id }, { toBranchId: branch.id }] };
   const rows = await db.stockTransfer.findMany({
     where: { shopId: shop.id, ...here },
@@ -205,6 +219,7 @@ export async function listTransfers(user: SessionUser) {
       id: t.id,
       number: t.number,
       status: t.status,
+      kind: t.kind,
       direction: t.toBranchId === branch.id ? ("in" as const) : ("out" as const),
       from: name(t.fromBranchId),
       to: name(t.toBranchId),
@@ -214,23 +229,37 @@ export async function listTransfers(user: SessionUser) {
       receivedByName: t.receivedByName,
       receivedAt: t.receivedAt?.toISOString() ?? null,
       receiveNote: t.receiveNote,
-      items: t.items.map((i) => ({ id: i.id, name: i.name, unit: i.unit, sent: i.quantitySent, received: i.quantityReceived })),
+      items: t.items.map((i) => ({ id: i.id, name: i.name, unit: i.unit, sent: i.quantitySent, received: i.quantityReceived, sellPrice: i.sellPrice })),
     })),
   };
 }
 
 export const zTransfer = z.object({
   to: z.string().min(1).max(40), // branch key
+  /** RAW: raw materials, the outlet confirms what arrived. MENU: ready items that go straight onto the outlet's menu. */
+  kind: z.enum(["RAW", "MENU"]).optional(),
   items: z
-    .array(z.object({ itemId: z.string().max(40), quantity: z.number().positive().max(1_000_000) }))
+    .array(
+      z.object({
+        itemId: z.string().max(40),
+        quantity: z.number().positive().max(1_000_000),
+        /** Menu transfers: price per unit at the outlet (paise); the item's own selling price if left out. */
+        sellPrice: z.number().int().min(1).max(100_000_000).nullable().optional(),
+      }),
+    )
     .min(1)
     .max(200),
   note: z.string().trim().max(300).nullable().optional(),
 });
 
-/** Send stock from the current branch: it leaves this branch now and is "on the way" until the other branch receives it. */
+/**
+ * Send stock from the current branch. Raw materials leave this branch now and are "on the way" until the other
+ * branch receives them. Menu items are added to the other branch's stock at once and show on its menu with the
+ * quantity available, priced per unit.
+ */
 export async function sendTransfer(user: SessionUser, input: z.infer<typeof zTransfer>) {
-  const { shop, branch } = await ownerScope(user);
+  const { shop, branch } = await stockScope(user);
+  const kind = input.kind ?? "RAW";
   const to = await branchOf(shop, input.to);
   if (to.id === branch.id) throw badRequest("Choose a different branch to send to");
   const ids = [...new Set(input.items.map((i) => i.itemId))];
@@ -238,6 +267,8 @@ export async function sendTransfer(user: SessionUser, input: z.infer<typeof zTra
   const items = await db.stockItem.findMany({ where: { id: { in: ids }, shopId: shop.id, branchId: branch.id, deletedAt: null } });
   if (items.length !== ids.length) throw notFound("Item");
   const byId = new Map(items.map((i) => [i.id, i]));
+  const priceOf = (l: (typeof input.items)[number]) => (kind === "MENU" ? (l.sellPrice ?? byId.get(l.itemId)!.sellPrice ?? null) : null);
+  for (const l of input.items) if (kind === "MENU" && !priceOf(l)) throw badRequest(`Enter the selling price for ${byId.get(l.itemId)!.name}`);
 
   const t = await db.$transaction(async (tx) => {
     const seq = await tx.shop.update({ where: { id: shop.id }, data: { transferSeq: { increment: 1 } }, select: { transferSeq: true } });
@@ -247,16 +278,18 @@ export async function sendTransfer(user: SessionUser, input: z.infer<typeof zTra
         number: seq.transferSeq,
         fromBranchId: branch.id,
         toBranchId: to.id,
+        kind,
         note: input.note || null,
         sentById: user.id,
         sentByName: user.name,
         items: {
           create: input.items.map((l) => {
             const i = byId.get(l.itemId)!;
-            return { fromItemId: i.id, name: i.name, unit: i.unit, quantitySent: round3(l.quantity) };
+            return { fromItemId: i.id, name: i.name, unit: i.unit, quantitySent: round3(l.quantity), sellPrice: priceOf(l) };
           }),
         },
       },
+      include: { items: { include: { fromItem: true } } },
     });
     for (const l of input.items) {
       const i = byId.get(l.itemId)!;
@@ -268,9 +301,16 @@ export async function sendTransfer(user: SessionUser, input: z.infer<typeof zTra
         data: { itemId: i.id, type: "TRANSFER_OUT", quantity: -q, balance: Number(rows[0].quantity), transferId: transfer.id, note: `Transfer ${transfer.number} to ${to.name}`, createdById: user.id },
       });
     }
+    // Ready items for the menu: on the outlet's menu straight away (no receiving step).
+    if (kind === "MENU") {
+      await tx.stockTransfer.update({ where: { id: transfer.id }, data: { status: "RECEIVED", receivedById: user.id, receivedByName: user.name, receivedAt: new Date() } });
+      for (const line of transfer.items) {
+        await addAtBranch(tx, { shopId: shop.id, branchId: to.id, transferId: transfer.id, line, quantity: line.quantitySent, kind: "MENU", note: `Transfer ${transfer.number} from ${branch.name}`, userId: user.id });
+      }
+    }
     return transfer;
   });
-  await audit(actorOf(user), "transfer.send", "StockTransfer", t.id, { after: { number: t.number, from: branch.name, to: to.name, lines: input.items.length } });
+  await audit(actorOf(user), "transfer.send", "StockTransfer", t.id, { after: { number: t.number, kind, from: branch.name, to: to.name, lines: input.items.length } });
   return { id: t.id, number: t.number };
 }
 
@@ -284,7 +324,7 @@ export const zReceive = z.object({
  * the branch doesn't have it yet). Less than sent is recorded as short; it doesn't go back to the sender.
  */
 export async function receiveTransfer(user: SessionUser, id: string, input: z.infer<typeof zReceive>) {
-  const { shop, branch, branches } = await billingScope(user);
+  const { shop, branch, branches } = await transferScope(user);
   const t = await db.stockTransfer.findFirst({ where: { id, shopId: shop.id }, include: { items: { include: { fromItem: true } } } });
   if (!t) throw notFound("Transfer");
   if (t.toBranchId !== branch.id) throw forbidden(user.role === "SHOP_OWNER" ? "Switch to the receiving branch to receive this transfer" : "This transfer is for another branch");
@@ -306,27 +346,15 @@ export async function receiveTransfer(user: SessionUser, id: string, input: z.in
     for (const line of t.items) {
       const q = got.get(line.id) ?? line.quantitySent;
       if (q < line.quantitySent) short.push(`${line.name} ${round3(line.quantitySent - q)} ${line.unit}`);
-      let dest = await tx.stockItem.findFirst({ where: { shopId: shop.id, branchId: branch.id, deletedAt: null, name: { equals: line.name, mode: "insensitive" } } });
-      if (dest && dest.unit !== line.unit) throw badRequest(`${line.name} is counted in ${dest.unit} here but was sent in ${line.unit}. Make the units match, then receive.`);
-      if (!dest) {
-        const src = line.fromItem;
-        dest = await tx.stockItem.create({
-          data: { shopId: shop.id, branchId: branch.id, categoryId: src.categoryId, name: src.name, unit: src.unit, quantity: 0, lowStockAt: src.lowStockAt, lastCost: src.lastCost, sellPrice: src.sellPrice },
-        });
-      }
-      await tx.stockTransferItem.update({ where: { id: line.id }, data: { quantityReceived: q, toItemId: dest.id } });
-      if (q <= 0) continue;
-      const rows = await tx.$queryRaw<{ quantity: number }[]>`UPDATE "StockItem" SET "quantity" = ROUND(("quantity" + ${q})::numeric, 3), "updatedAt" = NOW() WHERE "id" = ${dest.id} RETURNING "quantity"`;
-      await tx.stockMovement.create({
-        data: {
-          itemId: dest.id,
-          type: "TRANSFER_IN",
-          quantity: q,
-          balance: Number(rows[0].quantity),
-          transferId: t.id,
-          note: `Transfer ${t.number} from ${fromName}${q < line.quantitySent ? ` · ${round3(line.quantitySent - q)} ${line.unit} short` : ""}`.slice(0, 200),
-          createdById: user.id,
-        },
+      await addAtBranch(tx, {
+        shopId: shop.id,
+        branchId: branch.id,
+        transferId: t.id,
+        line,
+        quantity: q,
+        kind: t.kind,
+        note: `Transfer ${t.number} from ${fromName}${q < line.quantitySent ? ` · ${round3(line.quantitySent - q)} ${line.unit} short` : ""}`,
+        userId: user.id,
       });
     }
   });
@@ -334,12 +362,42 @@ export async function receiveTransfer(user: SessionUser, id: string, input: z.in
   return { ok: true, short };
 }
 
-/** The owner calls a transfer back before it is received: everything goes back to the sending branch. */
+type Tx = Parameters<Parameters<typeof db.$transaction>[0]>[0];
+type Line = { id: string; name: string; unit: string; quantitySent: number; sellPrice: number | null; fromItem: { categoryId: string; name: string; unit: string; lowStockAt: number | null; lastCost: number | null; sellPrice: number | null } };
+
+/**
+ * Add a transfer line to the same-named item at the receiving branch (created if the branch doesn't have it yet).
+ * Menu transfers mark the item as a menu item at the price sent, so it shows on that branch's menu.
+ */
+async function addAtBranch(tx: Tx, a: { shopId: string; branchId: string | null; transferId: string; line: Line; quantity: number; kind: "RAW" | "MENU"; note: string; userId: string }) {
+  const { line } = a;
+  let dest = await tx.stockItem.findFirst({ where: { shopId: a.shopId, branchId: a.branchId, deletedAt: null, name: { equals: line.name, mode: "insensitive" } } });
+  if (dest && dest.unit !== line.unit) throw badRequest(`${line.name} is counted in ${dest.unit} at the other branch but was sent in ${line.unit}. Make the units match first.`);
+  const menu = a.kind === "MENU" ? { kind: "MENU" as const, sellPrice: line.sellPrice ?? line.fromItem.sellPrice } : {};
+  if (!dest) {
+    const src = line.fromItem;
+    dest = await tx.stockItem.create({
+      data: { shopId: a.shopId, branchId: a.branchId, categoryId: src.categoryId, name: src.name, unit: src.unit, quantity: 0, lowStockAt: src.lowStockAt, lastCost: src.lastCost, sellPrice: src.sellPrice, ...menu },
+    });
+  } else if (a.kind === "MENU") {
+    await tx.stockItem.update({ where: { id: dest.id }, data: menu });
+  }
+  await tx.stockTransferItem.update({ where: { id: line.id }, data: { quantityReceived: a.quantity, toItemId: dest.id } });
+  if (a.quantity <= 0) return;
+  const rows = await tx.$queryRaw<{ quantity: number }[]>`UPDATE "StockItem" SET "quantity" = ROUND(("quantity" + ${a.quantity})::numeric, 3), "updatedAt" = NOW() WHERE "id" = ${dest.id} RETURNING "quantity"`;
+  await tx.stockMovement.create({
+    data: { itemId: dest.id, type: "TRANSFER_IN", quantity: a.quantity, balance: Number(rows[0].quantity), transferId: a.transferId, note: a.note.slice(0, 200), createdById: a.userId },
+  });
+}
+
+/** Calls a transfer back before it is received: everything goes back to the sending branch. */
 export async function cancelTransfer(user: SessionUser, id: string) {
-  const { shop } = await ownerScope(user);
+  const { shop, branch } = await stockScope(user);
   const t = await db.stockTransfer.findFirst({ where: { id, shopId: shop.id }, include: { items: true } });
   if (!t) throw notFound("Transfer");
   if (t.status !== "SENT") throw conflict(t.status === "RECEIVED" ? "This transfer was already received" : "This transfer was already cancelled");
+  // Staff can call back only what their own outlet sent; the owner can call back any.
+  if (user.role !== "SHOP_OWNER" && t.fromBranchId !== branch.id) throw forbidden("Only the sending outlet can cancel this transfer");
   await db.$transaction(async (tx) => {
     const r = await tx.stockTransfer.updateMany({ where: { id: t.id, status: "SENT" }, data: { status: "CANCELLED", cancelledAt: new Date() } });
     if (r.count !== 1) throw conflict("This transfer was already received or cancelled");

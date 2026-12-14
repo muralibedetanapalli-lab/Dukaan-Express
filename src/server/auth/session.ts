@@ -19,6 +19,9 @@ export interface SessionUser {
   cashierShopId: string | null;
   /** Cashiers: the branch they bill at (null = the shop's main branch). */
   cashierBranchId: string | null;
+  /** Outlet staff: what their login can do (owners can do everything). */
+  staffCanBill: boolean;
+  staffCanStock: boolean;
 }
 
 /** Resolve the current user from the session cookie (validated against the DB). */
@@ -37,7 +40,7 @@ export async function resolveToken(token: string | undefined): Promise<SessionUs
       shopOwner: { select: { id: true } },
       dealer: { select: { id: true } },
       rider: { select: { id: true } },
-      shopStaff: { select: { shopId: true, branchId: true } },
+      shopStaff: { select: { shopId: true, branchId: true, canBill: true, canStock: true } },
     },
   });
   if (!user || user.deletedAt || user.status !== "ACTIVE") return null;
@@ -54,6 +57,8 @@ export async function resolveToken(token: string | undefined): Promise<SessionUs
     riderId: user.rider?.id ?? null,
     cashierShopId: user.shopStaff?.shopId ?? null,
     cashierBranchId: user.shopStaff?.branchId ?? null,
+    staffCanBill: user.shopStaff?.canBill ?? false,
+    staffCanStock: user.shopStaff?.canStock ?? false,
   };
 }
 

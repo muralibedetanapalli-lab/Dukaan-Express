@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { FolderPlus, History, Loader2, Minus, MoreVertical, Package, PackagePlus, Pencil, Plus, Scale, Trash2 } from "lucide-react";
+import { FolderPlus, History, Loader2, Minus, MoreVertical, Package, PackagePlus, Pencil, Plus, Scale, Trash2, UtensilsCrossed } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -18,7 +18,7 @@ import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 
-type Item = { id: string; name: string; unit: string; quantity: number; lowStockAt: number | null; lastCost: number | null; sellPrice: number | null };
+type Item = { id: string; name: string; unit: string; quantity: number; lowStockAt: number | null; lastCost: number | null; sellPrice: number | null; kind: "RAW" | "MENU" };
 type Cat = { id: string; name: string; items: Item[] };
 type MoveType = "PURCHASE" | "USE" | "WASTE" | "ADJUST";
 
@@ -32,7 +32,8 @@ const MOVE_TEXT: Record<MoveType, { title: string; qty: string; button: string }
 };
 
 /** Billing-only shops' inventory: categories → items with quantities; purchases also record an expense. */
-export function StockClient({ owner, kirana, units, categories }: { owner: boolean; kirana: boolean; units: string[]; categories: Cat[] }) {
+/** `manage`: the owner or a kitchen / store login (add categories, items and stock). Deleting is for the owner. */
+export function StockClient({ owner, manage, kirana, units, categories }: { owner: boolean; manage: boolean; kirana: boolean; units: string[]; categories: Cat[] }) {
   const router = useRouter();
   const [catName, setCatName] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -71,7 +72,7 @@ export function StockClient({ owner, kirana, units, categories }: { owner: boole
 
   return (
     <div className="space-y-4">
-      {owner && (
+      {manage && (
         <Card className="flex-row flex-wrap items-center gap-2 p-3">
           <FolderPlus className="size-5 text-primary" />
           <form
@@ -94,7 +95,7 @@ export function StockClient({ owner, kirana, units, categories }: { owner: boole
           icon={Package}
           title="Your inventory is empty"
           description={
-            owner
+            manage
               ? "Start by adding a category (e.g. Grocery), then add items to it (Rice, Salt, Chilli powder) with how much you have."
               : "The shop owner hasn't set up the inventory yet."
           }
@@ -114,12 +115,12 @@ export function StockClient({ owner, kirana, units, categories }: { owner: boole
                   <p className="flex-1 font-semibold">
                     {c.name} <span className="text-xs font-normal text-muted-foreground">· {c.items.length} item{c.items.length === 1 ? "" : "s"}</span>
                   </p>
-                  {owner && (
+                  {manage && (
                     <>
                       <Button size="sm" variant="outline" onClick={() => (setDialogKey((k) => k + 1), setItemFor({ categoryId: c.id }))}>
                         <Plus className="size-4" /> Item
                       </Button>
-                      {c.items.length === 0 && (
+                      {owner && c.items.length === 0 && (
                         <Button
                           size="icon"
                           variant="ghost"
@@ -134,7 +135,7 @@ export function StockClient({ owner, kirana, units, categories }: { owner: boole
                   )}
                 </div>
                 {items.length === 0 ? (
-                  <p className="px-4 py-4 text-sm text-muted-foreground">{owner ? "No items yet. Add the first one with “+ Item”." : "No items yet."}</p>
+                  <p className="px-4 py-4 text-sm text-muted-foreground">{manage ? "No items yet. Add the first one with “+ Item”." : "No items yet."}</p>
                 ) : (
                   <ul className="divide-y">
                     {items.map((i) => {
@@ -142,17 +143,24 @@ export function StockClient({ owner, kirana, units, categories }: { owner: boole
                       return (
                         <li key={i.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
                           <div className="min-w-0 flex-1 basis-40">
-                            <p className="truncate text-sm font-medium">{i.name}</p>
+                            <p className="flex items-center gap-1.5 truncate text-sm font-medium">
+                              {i.name}
+                              {!kirana && i.kind === "MENU" && (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                                  <UtensilsCrossed className="size-3" /> Menu item
+                                </span>
+                              )}
+                            </p>
                             <p className="text-xs text-muted-foreground">
-                              {kirana && i.sellPrice ? `Sells at ${formatINR(i.sellPrice)}/${i.unit}` : kirana ? "Not for sale (no price)" : ""}
-                              {i.lastCost ? `${kirana ? " · " : ""}Last bought at ${formatINR(i.lastCost)}/${i.unit}` : ""}
+                              {(kirana || i.kind === "MENU") && i.sellPrice ? `Sells at ${formatINR(i.sellPrice)}/${i.unit}` : kirana ? "Not for sale (no price)" : ""}
+                              {i.lastCost ? `${kirana || (i.kind === "MENU" && i.sellPrice) ? " · " : ""}Last bought at ${formatINR(i.lastCost)}/${i.unit}` : ""}
                             </p>
                           </div>
                           <span className={cn("rounded-lg px-2 py-1 text-sm font-bold tabular-nums", isLow ? "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" : "bg-muted")}>
                             {q3(i.quantity)} {i.unit}
                           </span>
                           <div className="flex items-center gap-1">
-                            {owner && (
+                            {manage && (
                               <Button size="sm" variant="outline" onClick={() => (setDialogKey((k) => k + 1), setMove({ item: i, type: "PURCHASE" }))} aria-label={`Add stock of ${i.name}`}>
                                 <PackagePlus className="size-4" /> <span className="hidden sm:inline">Add</span>
                               </Button>
@@ -176,12 +184,16 @@ export function StockClient({ owner, kirana, units, categories }: { owner: boole
                                 <DropdownMenuItem onClick={() => openHistory(i)}>
                                   <History /> History
                                 </DropdownMenuItem>
-                                {owner && (
+                                {manage && (
                                   <>
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem onClick={() => (setDialogKey((k) => k + 1), setItemFor({ categoryId: c.id, edit: i }))}>
                                       <Pencil /> Edit
                                     </DropdownMenuItem>
+                                  </>
+                                )}
+                                {owner && (
+                                  <>
                                     <DropdownMenuItem
                                       className="text-red-600"
                                       onClick={() => confirm(`Delete ${i.name}?`) && call(`del-${i.id}`, () => api(`/shop/stock/items/${i.id}`, { method: "DELETE" }), `${i.name} deleted`)}
@@ -264,6 +276,7 @@ function ItemDialog(p: { categories: Cat[]; units: string[]; kirana: boolean; ca
     quantity: "",
     cost: "",
     sell: e?.sellPrice != null ? String(e.sellPrice / 100) : "",
+    kind: e?.kind ?? ("RAW" as "RAW" | "MENU"),
     low: e?.lowStockAt != null ? String(e.lowStockAt) : "",
   });
   const [busy, setBusy] = useState(false);
@@ -271,7 +284,15 @@ function ItemDialog(p: { categories: Cat[]; units: string[]; kirana: boolean; ca
     ev.preventDefault();
     setBusy(true);
     try {
-      const common = { categoryId: f.categoryId, name: f.name.trim(), unit: f.unit, lowStockAt: f.low === "" ? null : Number(f.low), sellPrice: p.kirana ? toPaise(f.sell) : undefined };
+      const priced = p.kirana || f.kind === "MENU";
+      const common = {
+        categoryId: f.categoryId,
+        name: f.name.trim(),
+        unit: f.unit,
+        lowStockAt: f.low === "" ? null : Number(f.low),
+        sellPrice: priced ? toPaise(f.sell) : undefined,
+        ...(p.kirana ? {} : { kind: f.kind }),
+      };
       if (e) await api(`/shop/stock/items/${e.id}`, { method: "PATCH", body: common });
       else await api("/shop/stock/items", { body: { ...common, quantity: Number(f.quantity) || 0, unitCost: toPaise(f.cost) } });
       toast.success(e ? "Saved" : `${f.name.trim()} added`);
@@ -291,6 +312,30 @@ function ItemDialog(p: { categories: Cat[]; units: string[]; kirana: boolean; ca
         </DialogHeader>
         <form onSubmit={save} className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
+            {!p.kirana && (
+              <div className="col-span-2 space-y-1">
+                <Label className="text-xs">Type</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { k: "RAW", title: "Raw material", hint: "Ingredients and supplies" },
+                      { k: "MENU", title: "Menu item", hint: "Ready to sell; shows on the menu with the quantity" },
+                    ] as const
+                  ).map((o) => (
+                    <button
+                      key={o.k}
+                      type="button"
+                      aria-pressed={f.kind === o.k}
+                      onClick={() => setF({ ...f, kind: o.k })}
+                      className={cn("rounded-lg border p-2 text-left text-sm transition", f.kind === o.k ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted")}
+                    >
+                      <span className="block font-semibold">{o.title}</span>
+                      <span className="block text-xs text-muted-foreground">{o.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="col-span-2 space-y-1">
               <Label className="text-xs">Name</Label>
               <Input value={f.name} onChange={(x) => setF({ ...f, name: x.target.value })} placeholder="e.g. Basmati rice" required autoFocus maxLength={80} />
@@ -337,10 +382,16 @@ function ItemDialog(p: { categories: Cat[]; units: string[]; kirana: boolean; ca
                 </div>
               </>
             )}
-            {p.kirana && (
+            {(p.kirana || f.kind === "MENU") && (
               <div className="space-y-1">
                 <Label className="text-xs">Selling price per {f.unit} (₹)</Label>
-                <Input value={f.sell} onChange={(x) => setF({ ...f, sell: x.target.value.replace(/[^\d.]/g, "") })} inputMode="decimal" placeholder="Blank = not billed" />
+                <Input
+                  value={f.sell}
+                  onChange={(x) => setF({ ...f, sell: x.target.value.replace(/[^\d.]/g, "") })}
+                  inputMode="decimal"
+                  placeholder={p.kirana ? "Blank = not billed" : "Price on the menu"}
+                  required={!p.kirana}
+                />
               </div>
             )}
             <div className="space-y-1">

@@ -13,6 +13,7 @@ import { billingScope } from "./branches";
 import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, reverseBillOnKhata } from "./khata";
 import { zBillKhata } from "./khata-schema";
 import { requireModule } from "./plan";
+import { requireBilling, STAFF_ACCESS, type StaffAccessKind } from "./staff-access";
 import { sendWelcome } from "./welcome";
 
 /**
@@ -64,8 +65,35 @@ const looseUnit = (u: string): LooseUnit | null => (["kg", "g", "l", "ml"].inclu
 
 export async function billingCatalog(shop: { id: string; mode: string; billingStyle: string }, branchId: string | null = null) {
   if (shop.mode === "BILLING" && shop.billingStyle === "MENU") {
-    const menu = await db.menuItem.findMany({ where: { shopId: shop.id, deletedAt: null, available: true }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { name: "asc" }] });
-    return menu.map((m) => ({
+    const [menu, ready] = await Promise.all([
+      db.menuItem.findMany({ where: { shopId: shop.id, deletedAt: null, available: true }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { name: "asc" }] }),
+      // Ready items held in this outlet's stock (e.g. sent by the central kitchen): sold from stock, with the quantity left.
+      db.stockItem.findMany({
+        where: { shopId: shop.id, branchId, deletedAt: null, kind: "MENU", sellPrice: { not: null } },
+        include: { category: { select: { name: true } } },
+        orderBy: { name: "asc" },
+      }),
+    ]);
+    const fromStock = ready.map((i) => ({
+      id: i.id,
+      source: "stock" as CatalogSource,
+      name: i.name,
+      variant: null as string | null,
+      unit: "",
+      category: i.category.name,
+      categoryOrder: 0,
+      price: i.sellPrice!,
+      mrp: i.sellPrice!,
+      stock: i.quantity,
+      trackStock: true,
+      image: null as string | null,
+      barcode: null as string | null,
+      sku: null as string | null,
+      measure: looseUnit(i.unit),
+    }));
+    // A ready item replaces a menu item of the same name, so it isn't listed twice.
+    const taken = new Set(fromStock.map((i) => i.name.toLowerCase()));
+    const own = menu.filter((m) => !taken.has(m.name.toLowerCase())).map((m) => ({
       id: m.id,
       source: "menu" as CatalogSource,
       name: m.name,
@@ -82,6 +110,8 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
       sku: null as string | null,
       measure: null as LooseUnit | null,
     }));
+    // Stable sort: menu items keep their own order within a category; ready items follow.
+    return [...own, ...fromStock].sort((a, b) => a.category.localeCompare(b.category));
   }
   if (shop.mode === "BILLING") {
     const stock = await db.stockItem.findMany({
@@ -215,6 +245,7 @@ export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
 
 /** Save bills made on the device (idempotent by clientId). Returns the server number for each. */
 export async function syncBills(user: SessionUser, bills: BillInput[]) {
+  requireBilling(user);
   const { shop, branch, branches } = await billingScope(user);
   const out: { clientId: string; id: string; number: number; duplicate: boolean }[] = [];
   // A bill keeps the branch it was made at; an unknown or closed branch, or no branch sent (older app), means the current one.
@@ -633,9 +664,15 @@ export const zCashier = z.object({
   email: z.email().transform((e) => e.toLowerCase()),
   phone: zPhone.optional().nullable(),
   password: z.string().max(100).optional().nullable(),
-  /** Branch they bill at ("main" or a branch id); the owner's current branch if left out. */
+  /** Branch they work at ("main" or a branch id); the owner's current branch if left out. */
   branch: z.string().max(40).optional().nullable(),
+  /** BILLING: counter only (sees the menu, bills). STOCK: inventory and transfers (e.g. a central kitchen). BOTH. */
+  access: z.enum(STAFF_ACCESS).optional(),
 });
+
+/** What an outlet login can do, as stored (canBill / canStock). */
+const accessFlags = (a: StaffAccessKind | undefined) => ({ canBill: a !== "STOCK", canStock: a === "STOCK" || a === "BOTH" });
+const accessOf = (s: { canBill: boolean; canStock: boolean }): StaffAccessKind => (s.canBill && s.canStock ? "BOTH" : s.canStock ? "STOCK" : "BILLING");
 
 export async function listCashiers(user: SessionUser) {
   requireOwner(user);
@@ -647,7 +684,7 @@ export async function listCashiers(user: SessionUser) {
   });
   return rows.map((r) => {
     const b = branches.find((x) => x.id === r.branchId) ?? branches[0];
-    return { ...r.user, branch: b.key, branchName: b.name };
+    return { ...r.user, branch: b.key, branchName: b.name, access: accessOf(r) };
   });
 }
 
@@ -656,6 +693,8 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
   const { shop, branch, branches } = await billingScope(user);
   const at = input.branch ? branches.find((b) => b.key === input.branch) : branch;
   if (!at) throw notFound("Branch");
+  const flags = accessFlags(input.access);
+  if (flags.canStock) requireModule(shop, "inventory");
   const password = input.password || temporaryPassword();
   if (!passwordPolicy.test(password)) throw badRequest(passwordPolicy.message);
   const clash = await db.user.findFirst({ where: { OR: [{ email: input.email }, ...(input.phone ? [{ phone: input.phone }] : [])] } });
@@ -667,10 +706,10 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
       email: input.email,
       phone: input.phone || null,
       passwordHash: await hashPassword(password),
-      shopStaff: { create: { shopId: shop.id, branchId: at.id, createdById: user.id } },
+      shopStaff: { create: { shopId: shop.id, branchId: at.id, createdById: user.id, ...flags } },
     },
   });
-  await audit(actorOf(user), "cashier.create", "User", u.id, { after: { name: input.name, email: input.email, shopId: shop.id, branch: at.name } });
+  await audit(actorOf(user), "cashier.create", "User", u.id, { after: { name: input.name, email: input.email, shopId: shop.id, branch: at.name, access: input.access ?? "BILLING" } });
   await sendWelcome(u.id, password);
   return { id: u.id, temporaryPassword: input.password ? null : password };
 }
@@ -687,6 +726,16 @@ export async function setCashierActive(user: SessionUser, cashierId: string, act
   const staff = await ownCashier(user, cashierId);
   await db.user.update({ where: { id: staff.userId }, data: { status: active ? "ACTIVE" : "INACTIVE", sessionVersion: { increment: 1 } } });
   await audit(actorOf(user), active ? "cashier.activate" : "cashier.deactivate", "User", staff.userId);
+  return { ok: true };
+}
+
+/** Change what a staff login can do. It takes effect on their next page load. */
+export async function setCashierAccess(user: SessionUser, cashierId: string, access: StaffAccessKind) {
+  const staff = await ownCashier(user, cashierId);
+  const flags = accessFlags(access);
+  if (flags.canStock) requireModule(await billingShopFor(user), "inventory");
+  await db.shopStaff.update({ where: { id: staff.id }, data: flags });
+  await audit(actorOf(user), "cashier.access", "User", staff.userId, { before: { access: accessOf(staff) }, after: { access } });
   return { ok: true };
 }
 

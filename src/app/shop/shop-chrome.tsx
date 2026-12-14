@@ -55,9 +55,22 @@ const lockedBy = (plan: ShopPlanInfo, href: string) => LOCKS.some((l) => href.st
 
 type Link_ = { href: string; label: string; icon: (typeof ITEMS)["home"]["icon"]; exact?: boolean };
 /** Web sidebar: billing screens are listed in it instead of as tabs. */
-function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch: boolean, plan: ShopPlanInfo): { title?: string; items: Link_[] }[] {
-  const billing = (owner: boolean) => billingLinks(owner, ownMenu, multiBranch && plan.inventory, plan.accounts).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
-  if (cashier) return [{ items: billing(false) }];
+/** What an outlet staff login can open: billing, inventory (e.g. a central kitchen), or both. */
+export type StaffAccess = { bill: boolean; stock: boolean };
+
+/** Inventory screens for staff whose login includes it. */
+const staffStock = (multiBranch: boolean): Link_[] => (multiBranch ? [{ ...ITEMS.stock, exact: true }, ITEMS.transfers] : [ITEMS.stock]);
+
+function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch: boolean, plan: ShopPlanInfo, staff: StaffAccess): { title?: string; items: Link_[] }[] {
+  const billing = (owner: boolean, transfers = multiBranch && plan.inventory) =>
+    billingLinks(owner, ownMenu, transfers, plan.accounts).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
+  if (cashier) {
+    const stock = staff.stock && plan.inventory;
+    return [
+      ...(staff.bill ? [{ title: stock ? "Billing" : undefined, items: billing(false, multiBranch && plan.inventory && !stock) }] : []),
+      ...(stock ? [{ title: staff.bill ? "Inventory" : undefined, items: staffStock(multiBranch) }] : []),
+    ];
+  }
   const online = [{ ...ITEMS.home, exact: true }, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings];
   if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.invoices, ITEMS.settings] }];
   if (mode === "BILLING") {
@@ -77,6 +90,7 @@ export function ShopChrome({
   ownerName,
   plan = { free: false, inventory: true, accounts: true },
   cashier = false,
+  staff = { bill: true, stock: false },
   branch = null,
   children,
 }: {
@@ -86,8 +100,9 @@ export function ShopChrome({
   plan?: ShopPlanInfo;
   /** Billing-only shops: the branch being worked at, and (owners) the branches to switch between. */
   branch?: { current: string; name: string; list: { key: string; name: string }[] } | null;
-  /** Cashiers only see billing. */
+  /** Outlet staff logins (not the owner): they see only what their login includes. */
   cashier?: boolean;
+  staff?: StaffAccess;
   children: React.ReactNode;
 }) {
   const path = usePathname();
@@ -95,9 +110,11 @@ export function ShopChrome({
   const [accepting, setAccepting] = useState(shop.acceptingOrders);
   const [collapsed, setCollapsed] = useState(false);
   const multiBranch = !!branch && branch.list.length > 1;
-  const sections = webSections(shop.mode, cashier, !!shop.ownMenu, multiBranch, plan);
+  const sections = webSections(shop.mode, cashier, !!shop.ownMenu, multiBranch, plan, staff);
   const branchLabel = multiBranch ? branch!.name : null;
-  const nav = cashier ? [] : NAV[shop.mode];
+  // Staff with inventory get bottom tabs on phones (billing staff use the billing tabs on each billing screen).
+  const staffNav = staff.stock && plan.inventory ? [...(staff.bill ? [ITEMS.billing] : []), ...staffStock(multiBranch)] : [];
+  const nav = cashier ? staffNav : NAV[shop.mode];
   const online = shop.mode !== "BILLING" && !cashier;
   // Phones: up to 6 tabs; with more, the last slot becomes "More".
   const mobileMain = nav.length > MOBILE_SLOTS ? nav.slice(0, MOBILE_SLOTS - 1) : nav;
@@ -153,7 +170,7 @@ export function ShopChrome({
           {!collapsed && (
             <span className="min-w-0">
               <span className="block truncate font-bold leading-tight">{shop.name}</span>
-              <span className="block truncate text-xs opacity-70">{cashier ? `Cashier · ${ownerName}` : ownerName}</span>
+              <span className="block truncate text-xs opacity-70">{cashier ? `${staff.bill ? "Cashier" : "Kitchen / store"} · ${ownerName}` : ownerName}</span>
             </span>
           )}
         </div>
@@ -269,7 +286,7 @@ export function ShopChrome({
                 <span className="block truncate text-sm leading-tight font-bold">{shop.name}</span>
                 <span className="block truncate text-xs text-muted-foreground">
                   {branchLabel ? `${branchLabel} · ` : ""}
-                  {cashier ? `Cashier · ${ownerName}` : ownerName}
+                  {cashier ? `${staff.bill ? "Cashier" : "Kitchen / store"} · ${ownerName}` : ownerName}
                 </span>
               </span>
             </DropdownMenuTrigger>
