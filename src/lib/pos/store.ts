@@ -16,8 +16,10 @@ export type QueuedBill = {
   token: number | null;
   items: { inventoryId: string | null; menuItemId?: string | null; stockItemId?: string | null; name: string; variant: string | null; quantity: number; unitPrice: number }[];
   discount: number;
-  paymentMode: "CASH" | "UPI" | "CARD" | "OTHER";
+  paymentMode: "CASH" | "UPI" | "CARD" | "OTHER" | "CREDIT";
   cashReceived: number | null;
+  /** Khata bills: the customer (known id, or a new one by name/mobile) and anything paid now. */
+  khata?: { customerId: string | null; name: string; phone: string | null; paidNow: number; paidMode: "CASH" | "UPI" } | null;
   customerName: string | null;
   customerPhone: string | null;
   // local only

@@ -134,7 +134,7 @@ export function BillsClient({
                     {b.status === "VOID" && <Pill tone="danger">Cancelled</Pill>}
                   </span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {b.items.length} item{b.items.length === 1 ? "" : "s"} · {b.paymentMode} · {b.cashierName}
+                    {b.items.length} item{b.items.length === 1 ? "" : "s"} · {b.paymentMode === "CREDIT" ? `Khata${b.customerName ? ` (${b.customerName})` : ""}` : b.paymentMode} · {b.cashierName}
                   </span>
                 </span>
                 <span className={cn("font-bold tabular-nums", b.status === "VOID" && "line-through")}>{formatINR(b.total)}</span>

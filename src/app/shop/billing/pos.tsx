@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CloudOff, CloudUpload, Loader2, Minus, Pause, Pencil, Play, Plus, Printer, ReceiptText, ScanLine, Scale, Search, Share2, ShoppingCart, Trash2, Wifi, X } from "lucide-react";
+import { CloudOff, CloudUpload, Loader2, Minus, Pause, Pencil, Play, Plus, Printer, ReceiptText, ScanLine, Scale, Search, Share2, ShoppingCart, Trash2, UserPlus, Wifi, X } from "lucide-react";
 import QRCode from "qrcode";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -49,13 +49,18 @@ type Line = {
   measure?: Measure | null;
 };
 type Measure = "kg" | "g" | "l" | "ml";
-type Pay = "CASH" | "UPI" | "CARD" | "OTHER";
+type Pay = "CASH" | "UPI" | "CARD" | "OTHER" | "CREDIT";
+type KhataCust = BillingContext["khata"][number];
+/** Khata details chosen at checkout. */
+type KhataPick = { customerId: string | null; name: string; phone: string | null; paidNow: number; paidMode: "CASH" | "UPI" };
+type Completed = { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string; khata: KhataPick | null };
 
 const PAY: { key: Pay; label: string }[] = [
   { key: "CASH", label: "Cash" },
   { key: "UPI", label: "UPI" },
   { key: "CARD", label: "Card" },
   { key: "OTHER", label: "Other" },
+  { key: "CREDIT", label: "Khata" },
 ];
 const rupeesToPaise = (s: string) => Math.round((Number(s) || 0) * 100);
 const fmtQty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
@@ -288,7 +293,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
     }
   }
 
-  async function complete(p: { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string }) {
+  async function complete(p: Completed) {
     const today = istToday();
     const token = ctx.shop.tokensEnabled ? nextToken(tokenKey, today, ctx.today === today ? ctx.lastToken : 0) : null;
     const bill: QueuedBill = {
@@ -308,8 +313,9 @@ export function Pos({ initial }: { initial: BillingContext }) {
       discount: p.discount,
       paymentMode: p.paymentMode,
       cashReceived: p.paymentMode === "CASH" ? p.cashReceived : null,
-      customerName: p.customerName || null,
-      customerPhone: p.customerPhone || null,
+      customerName: p.khata ? p.khata.name : p.customerName || null,
+      customerPhone: p.khata ? p.khata.phone : p.customerPhone || null,
+      ...(p.khata ? { khata: p.khata } : {}),
       subtotal,
       total: subtotal - p.discount,
       cashierName: ctx.cashier.name,
@@ -319,8 +325,20 @@ export function Pos({ initial }: { initial: BillingContext }) {
     setQueue(nextQueue);
     pushRecent(shopId, { ...bill, number: null, id: null });
     // Show stock going down right away (the server does the same when the bill syncs).
+    const k = p.khata;
     setCtx((c) => ({
       ...c,
+      // The customer's khata goes up on this device too (a new customer shows until the next refresh brings the real one).
+      khata: k
+        ? (() => {
+            const owed = bill.total - Math.min(k.paidNow, bill.total);
+            const list = c.khata ?? [];
+            const hit = list.find((x) => (k.customerId ? x.id === k.customerId : (k.phone ? x.phone === k.phone : !x.phone && x.name.toLowerCase() === k.name.toLowerCase())));
+            return hit
+              ? list.map((x) => (x === hit ? { ...x, balance: x.balance + owed } : x))
+              : [{ id: "", name: k.name, phone: k.phone, balance: owed, creditLimit: null }, ...list];
+          })()
+        : c.khata,
       catalog: c.catalog.map((i) => {
         const l = lines.find((x) => x.inventoryId === i.id);
         return l && i.trackStock ? { ...i, stock: Math.max(0, i.source === "stock" ? Math.round((i.stock - l.quantity) * 1000) / 1000 : i.stock - Math.round(l.quantity)) } : i;
@@ -340,6 +358,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
       cashReceived: bill.cashReceived,
       customerName: bill.customerName,
       customerPhone: bill.customerPhone,
+      paidNow: k?.paidNow ?? null,
     };
     setLines([]);
     setDiscount("");
@@ -635,6 +654,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
         upiId={ctx.shop.upiId ?? null}
         payee={ctx.shop.name}
         isOwner={ctx.cashier.isOwner}
+        khata={ctx.khata ?? []}
       />
       {weigh && (
         <WeighDialog
@@ -782,16 +802,21 @@ function ChargeDialog({
   upiId,
   payee,
   isOwner,
+  khata,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   subtotal: number;
   initialDiscount: string;
-  onComplete: (p: { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string }) => void;
+  onComplete: (p: Completed) => void;
   upiId: string | null;
   payee: string;
   isOwner: boolean;
+  khata: KhataCust[];
 }) {
+  const [cust, setCust] = useState<KhataCust | { id: ""; name: string; phone: string | null; balance: 0; creditLimit: null } | null>(null);
+  const [paidNow, setPaidNow] = useState("");
+  const [paidMode, setPaidMode] = useState<"CASH" | "UPI">("CASH");
   const [mode, setMode] = useState<Pay>("CASH");
   const [discount, setDiscount] = useState(initialDiscount);
   const [cash, setCash] = useState("");
@@ -812,14 +837,14 @@ function ChargeDialog({
           <DialogTitle>Collect {formatINR(total)}</DialogTitle>
           <DialogDescription>Choose how the customer is paying.</DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-5 gap-1.5">
           {PAY.map((p) => (
             <button
               key={p.key}
               type="button"
               onClick={() => setMode(p.key)}
               className={cn(
-                "rounded-xl border py-3 text-sm font-bold transition",
+                "rounded-xl border px-1 py-3 text-sm font-bold transition",
                 mode === p.key ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted",
               )}
             >
@@ -867,30 +892,49 @@ function ChargeDialog({
                 : "The shop owner can add a UPI ID in Printer & settings to show a pay-by-QR here."}
             </p>
           ))}
+        {mode === "CREDIT" && (
+          <KhataPicker
+            customers={khata}
+            picked={cust}
+            onPick={setCust}
+            total={total}
+            paidNow={paidNow}
+            setPaidNow={setPaidNow}
+            paidMode={paidMode}
+            setPaidMode={setPaidMode}
+          />
+        )}
         <div className="grid grid-cols-2 gap-2">
-          <div className="space-y-1">
+          <div className={cn("space-y-1", mode === "CREDIT" && "col-span-2")}>
             <Label htmlFor="disc" className="text-xs">
               Discount (₹)
             </Label>
             <Input id="disc" value={discount} onChange={(e) => setDiscount(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" placeholder="0" />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="cphone" className="text-xs">
-              Customer mobile (optional)
-            </Label>
-            <Input id="cphone" value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))} inputMode="numeric" />
-          </div>
-          <div className="col-span-2 space-y-1">
-            <Label htmlFor="cname" className="text-xs">
-              Customer name (optional)
-            </Label>
-            <Input id="cname" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
-          </div>
+          {mode !== "CREDIT" && (
+            <>
+              <div className="space-y-1">
+                <Label htmlFor="cphone" className="text-xs">
+                  Customer mobile (optional)
+                </Label>
+                <Input id="cphone" value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))} inputMode="numeric" />
+              </div>
+              <div className="col-span-2 space-y-1">
+                <Label htmlFor="cname" className="text-xs">
+                  Customer name (optional)
+                </Label>
+                <Input id="cname" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+              </div>
+            </>
+          )}
         </div>
         <Button
           size="lg"
           className="text-base"
-          disabled={mode === "CASH" && received > 0 && change < 0}
+          disabled={
+            (mode === "CASH" && received > 0 && change < 0) ||
+            (mode === "CREDIT" && (!cust || rupeesToPaise(paidNow) > total || (!!cust.phone && !/^[6-9]\d{9}$/.test(cust.phone))))
+          }
           onClick={() =>
             onComplete({
               paymentMode: mode,
@@ -898,10 +942,14 @@ function ChargeDialog({
               cashReceived: mode === "CASH" ? received || total : null,
               customerName: name.trim(),
               customerPhone: phone,
+              khata:
+                mode === "CREDIT" && cust
+                  ? { customerId: cust.id || null, name: cust.name.trim(), phone: cust.phone || null, paidNow: Math.min(rupeesToPaise(paidNow), total), paidMode }
+                  : null,
             })
           }
         >
-          Complete bill · {formatINR(total)}
+          {mode === "CREDIT" ? `Put ${formatINR(total - Math.min(rupeesToPaise(paidNow), total))} on khata` : `Complete bill · ${formatINR(total)}`}
         </Button>
       </DialogContent>
     </Dialog>
@@ -1033,7 +1081,7 @@ function ReceiptDialog({
             <DialogHeader>
               <DialogTitle>Bill complete</DialogTitle>
               <DialogDescription>
-                {receipt.number ? `Bill no. ${receipt.number}` : "Saved on this device. It gets a bill number when it syncs."} · {receipt.paymentMode}
+                {receipt.number ? `Bill no. ${receipt.number}` : "Saved on this device. It gets a bill number when it syncs."} · {receipt.paymentMode === "CREDIT" ? `Khata · ${receipt.customerName ?? ""}` : receipt.paymentMode}
               </DialogDescription>
             </DialogHeader>
             {receipt.token && (
@@ -1062,6 +1110,12 @@ function ReceiptDialog({
                 <span>Total</span>
                 <span>{formatINR(receipt.total)}</span>
               </p>
+              {receipt.paymentMode === "CREDIT" && (
+                <p className="flex justify-between font-semibold text-amber-700">
+                  <span>On khata{receipt.paidNow ? ` (paid ${formatINR(Math.min(receipt.paidNow, receipt.total))} now)` : ""}</span>
+                  <span>{formatINR(receipt.total - Math.min(receipt.paidNow ?? 0, receipt.total))}</span>
+                </p>
+              )}
               {receipt.paymentMode === "CASH" && receipt.cashReceived && receipt.cashReceived > receipt.total && (
                 <p className="flex justify-between font-semibold text-emerald-700">
                   <span>Change</span>
@@ -1088,6 +1142,156 @@ function ReceiptDialog({
 }
 
 /** QR for the exact amount: the customer scans it with any UPI app. Works offline (drawn on the device). */
+function KhataPicker({
+  customers,
+  picked,
+  onPick,
+  total,
+  paidNow,
+  setPaidNow,
+  paidMode,
+  setPaidMode,
+}: {
+  customers: KhataCust[];
+  picked: { id: string; name: string; phone: string | null; balance: number; creditLimit: number | null } | null;
+  onPick: (c: { id: ""; name: string; phone: string | null; balance: 0; creditLimit: null } | KhataCust | null) => void;
+  total: number;
+  paidNow: string;
+  setPaidNow: (v: string) => void;
+  paidMode: "CASH" | "UPI";
+  setPaidMode: (m: "CASH" | "UPI") => void;
+}) {
+  const [q, setQ] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [newPhone, setNewPhone] = useState("");
+  const term = q.trim().toLowerCase();
+  const digits = term.replace(/\D/g, "");
+  const matches = term
+    ? customers.filter((c) => c.name.toLowerCase().includes(term) || (digits.length >= 3 && (c.phone ?? "").includes(digits))).slice(0, 6)
+    : customers.slice(0, 6);
+  const paid = Math.min(rupeesToPaise(paidNow), total);
+  const owedNow = total - paid;
+
+  if (picked) {
+    const after = picked.balance + owedNow;
+    const over = picked.creditLimit != null && after > picked.creditLimit;
+    return (
+      <div className="space-y-2 rounded-xl border bg-muted/40 p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="truncate font-bold">{picked.name}</p>
+            <p className="text-xs text-muted-foreground">
+              {picked.phone ?? "No mobile"}
+              {picked.id ? ` · owes ${formatINR(picked.balance)}` : " · new customer"}
+            </p>
+          </div>
+          <Button type="button" size="sm" variant="ghost" onClick={() => onPick(null)}>
+            Change
+          </Button>
+        </div>
+        <div className="grid grid-cols-[1fr_auto] items-end gap-2">
+          <div className="space-y-1">
+            <Label htmlFor="paidnow" className="text-xs">
+              Paid now (₹, optional)
+            </Label>
+            <Input id="paidnow" value={paidNow} onChange={(e) => setPaidNow(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" placeholder="0" />
+          </div>
+          <div className="flex gap-1">
+            {(["CASH", "UPI"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setPaidMode(m)}
+                className={cn("h-9 rounded-lg border px-3 text-xs font-bold", paidMode === m ? "border-primary bg-primary text-primary-foreground" : "bg-card")}
+              >
+                {m === "CASH" ? "Cash" : "UPI"}
+              </button>
+            ))}
+          </div>
+        </div>
+        {rupeesToPaise(paidNow) > total && <p className="text-xs font-semibold text-red-600">Paid now can&apos;t be more than the bill.</p>}
+        <p className="flex justify-between border-t pt-2 text-sm">
+          <span>Khata after this bill</span>
+          <span className="font-bold tabular-nums">{formatINR(after)}</span>
+        </p>
+        {over && (
+          <p className="rounded-lg bg-amber-50 p-2 text-xs font-semibold text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+            Above this customer&apos;s limit of {formatINR(picked.creditLimit!)}.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  if (adding) {
+    const ok = q.trim().length >= 2 && (newPhone === "" || /^[6-9]\d{9}$/.test(newPhone));
+    const dup = newPhone && customers.find((c) => c.phone === newPhone);
+    return (
+      <div className="space-y-2 rounded-xl border bg-muted/40 p-3">
+        <p className="text-sm font-bold">New khata customer</p>
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name" maxLength={60} aria-label="Customer name" autoFocus />
+        <Input
+          value={newPhone}
+          onChange={(e) => setNewPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+          inputMode="numeric"
+          placeholder="Mobile (for reminders)"
+          aria-label="Customer mobile"
+        />
+        {dup && <p className="text-xs font-semibold text-amber-700">{dup.name} already has this mobile. Their khata will be used.</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" onClick={() => setAdding(false)}>
+            Back
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!ok}
+            onClick={() => onPick(dup ? dup : { id: "", name: q.trim(), phone: newPhone || null, balance: 0, creditLimit: null })}
+          >
+            Use this customer
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2 rounded-xl border bg-muted/40 p-3">
+      <div className="relative">
+        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search khata customer by name or mobile" className="pl-9" aria-label="Search khata customer" />
+      </div>
+      <div className="max-h-48 divide-y overflow-y-auto rounded-lg border bg-card">
+        {matches.map((c) => (
+          <button key={c.id || c.name} type="button" onClick={() => onPick(c)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-muted">
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-semibold">{c.name}</span>
+              <span className="block text-xs text-muted-foreground">{c.phone ?? "No mobile"}</span>
+            </span>
+            <span className={cn("text-sm font-bold tabular-nums", c.balance > 0 ? "text-red-600" : "text-emerald-700")}>{formatINR(c.balance)}</span>
+          </button>
+        ))}
+        {matches.length === 0 && <p className="px-3 py-3 text-sm text-muted-foreground">{customers.length ? "No one matches." : "No khata customers yet."}</p>}
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="w-full"
+        onClick={() => {
+          if (/^\d{10}$/.test(digits) && digits === term) {
+            setNewPhone(digits);
+            setQ("");
+          }
+          setAdding(true);
+        }}
+      >
+        <UserPlus className="size-4" /> New customer{term && !/^\d+$/.test(term) ? `: ${q.trim()}` : ""}
+      </Button>
+    </div>
+  );
+}
+
 function UpiQr({ upiId, payee, amount }: { upiId: string; payee: string; amount: number }) {
   const [svg, setSvg] = useState<string | null>(null);
   const link = upiPayLink({ upiId, payee, amountPaise: amount });

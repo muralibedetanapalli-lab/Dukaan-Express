@@ -24,6 +24,9 @@ type S = {
   upi: number;
   card: number;
   other: number;
+  credit: number;
+  collected: number;
+  collectedCash: number;
   expenses: number;
   cashExpenses: number;
   expectedCash: number;
@@ -63,6 +66,7 @@ export function DayClient({ s, today, shopId, branchName }: { s: S; today: strin
     ["Cash", s.cash, ""],
     ["UPI", s.upi, ""],
     ["Card / other", s.card + s.other, ""],
+    ...(s.credit || s.collected ? ([["On khata", s.credit, ""], ["Khata received", s.collected, ""]] as const) : []),
     ["Expenses", s.expenses, ""],
     ["Profit (sales − expenses)", s.profit, s.profit >= 0 ? "success" : "danger"],
   ] as const;
@@ -112,6 +116,12 @@ export function DayClient({ s, today, shopId, branchName }: { s: S; today: strin
               <span>Cash sales</span>
               <span className="tabular-nums">{formatINR(s.cash)}</span>
             </p>
+            {s.collectedCash > 0 && (
+              <p className="flex justify-between">
+                <span>Khata payments in cash</span>
+                <span className="tabular-nums">+{formatINR(s.collectedCash)}</span>
+              </p>
+            )}
             <p className="flex justify-between">
               <span>Cash expenses</span>
               <span className="tabular-nums">−{formatINR(s.cashExpenses)}</span>

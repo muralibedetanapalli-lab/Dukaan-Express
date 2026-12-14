@@ -40,7 +40,7 @@ function reportTables(r: Report, byBranch: { name: string; r: Report }[]): Table
     {
       title: "Payments",
       columns: [{ key: "mode", label: "Mode" }, { key: "count", label: "Bills" }, money("amount", "Amount")],
-      rows: r.byMode.map((m) => ({ ...m })),
+      rows: [...r.byMode.map((m) => ({ ...m })), ...(r.khataCollected ? [{ mode: "Khata payments received", count: "", amount: r.khataCollected }] : [])],
     },
     {
       title: "Best sellers",

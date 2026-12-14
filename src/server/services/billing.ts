@@ -10,6 +10,8 @@ import { unitLabel } from "@/lib/format";
 import { audit } from "./audit";
 import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
 import { billingScope } from "./branches";
+import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, reverseBillOnKhata } from "./khata";
+import { zBillKhata } from "./khata-schema";
 import { sendWelcome } from "./welcome";
 
 /**
@@ -138,9 +140,10 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
 export async function billingContext(user: SessionUser) {
   const { shop, branch, branches } = await billingScope(user);
   const today = istDate();
-  const [catalog, lastToken] = await Promise.all([
+  const [catalog, lastToken, khata] = await Promise.all([
     billingCatalog(shop, branch.id),
     db.bill.aggregate({ where: { shopId: shop.id, branchId: branch.id, businessDate: today }, _max: { token: true } }),
+    khataCustomers(shop.id),
   ]);
   const a = shop.address;
   return {
@@ -165,6 +168,8 @@ export async function billingContext(user: SessionUser) {
     today,
     lastToken: lastToken._max.token ?? 0,
     catalog,
+    /** Khata customers with what they owe (cached on the device for bills made offline). */
+    khata: khata.map((c) => ({ id: c.id, name: c.name, phone: c.phone, balance: c.balance, creditLimit: c.creditLimit })),
     serverTime: new Date().toISOString(),
   };
 }
@@ -172,6 +177,9 @@ export async function billingContext(user: SessionUser) {
 // ───────────────────────────── Bills ─────────────────────────────
 
 const PAYMENTS = ["CASH", "UPI", "CARD", "OTHER"] as const;
+/** A bill can also go on the customer's khata. */
+const BILL_PAYMENTS = [...PAYMENTS, "CREDIT"] as const;
+export const PAYMENT_LABEL: Record<(typeof BILL_PAYMENTS)[number], string> = { CASH: "Cash", UPI: "UPI", CARD: "Card", OTHER: "Other", CREDIT: "Khata (credit)" };
 
 export const zBill = z.object({
   clientId: z.string().min(8).max(64),
@@ -194,11 +202,13 @@ export const zBill = z.object({
     .min(1)
     .max(300),
   discount: z.number().int().min(0).max(100_000_000).default(0),
-  paymentMode: z.enum(PAYMENTS),
+  paymentMode: z.enum(BILL_PAYMENTS),
   cashReceived: z.number().int().min(0).max(100_000_000).nullable().optional(),
   customerName: z.string().trim().max(80).nullable().optional(),
   customerPhone: z.string().trim().max(15).nullable().optional(),
-});
+  /** Required when paymentMode is CREDIT. */
+  khata: zBillKhata.nullable().optional(),
+}).refine((b) => b.paymentMode !== "CREDIT" || !!b.khata, { message: "Choose the customer for a khata bill", path: ["khata"] });
 export type BillInput = z.infer<typeof zBill>;
 export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
 
@@ -240,6 +250,9 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
     if (b.discount > subtotal) throw badRequest("Discount can't be more than the bill amount");
     // A device clock far ahead can't push a bill into the future.
     const billedAt = b.billedAt.getTime() > Date.now() + 5 * 60_000 ? new Date() : b.billedAt;
+    // Khata bills: find (or add) the customer first, so a new customer made offline is created once.
+    const khata = b.paymentMode === "CREDIT" && b.khata ? b.khata : null;
+    const kCustomer = khata ? await resolveBillCustomer(shop.id, khata) : null;
     try {
       const saved = await db.$transaction(async (tx) => {
         const seq = await tx.shop.update({ where: { id: shop.id }, data: { billSeq: { increment: 1 } }, select: { billSeq: true } });
@@ -257,15 +270,19 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
             total: subtotal - b.discount,
             paymentMode: b.paymentMode,
             cashReceived: b.paymentMode === "CASH" ? (b.cashReceived ?? null) : null,
-            customerName: b.customerName || null,
-            customerPhone: b.customerPhone || null,
+            khataCustomerId: kCustomer?.id ?? null,
+            customerName: kCustomer?.name ?? (b.customerName || null),
+            customerPhone: kCustomer ? kCustomer.phone : b.customerPhone || null,
             cashierId: user.id,
             cashierName: user.name,
             billedAt,
             items: { create: lines },
           },
-          select: { id: true, number: true },
+          select: { id: true, number: true, total: true, businessDate: true },
         });
+        if (khata && kCustomer) {
+          await postBillToKhata(tx, { shopId: shop.id, branchId: billBranch, customerId: kCustomer.id, bill, businessDate: bill.businessDate, paidNow: khata.paidNow, paidMode: khata.paidMode, user });
+        }
         // Take sold units off stock (never below zero). Menu items don't track stock.
         for (const l of lines) {
           if (l.stockItemId) {
@@ -283,7 +300,7 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
           if (units <= 0) continue;
           await tx.$executeRaw`UPDATE "ShopInventory" SET "stock" = GREATEST("stock" - ${units}, 0), "updatedAt" = NOW() WHERE "id" = ${l.inventoryId} AND "trackStock" = true`;
         }
-        return bill;
+        return { id: bill.id, number: bill.number };
       });
       out.push({ clientId: b.clientId, ...saved, duplicate: false });
     } catch (e) {
@@ -320,6 +337,7 @@ export async function voidBill(user: SessionUser, billId: string, reason: string
       data: { status: "VOID", voidedAt: new Date(), voidReason: reason, voidedById: user.id },
     });
     if (r.count !== 1) throw conflict("This bill is already cancelled");
+    if (bill.khataCustomerId) await reverseBillOnKhata(tx, bill.id);
     for (const l of bill.items) {
       if (l.stockItemId) {
         const rows = await tx.$queryRaw<{ quantity: number }[]>`UPDATE "StockItem" SET "quantity" = ROUND(("quantity" + ${l.quantity})::numeric, 3), "updatedAt" = NOW() WHERE "id" = ${l.stockItemId} RETURNING "quantity"`;
@@ -345,7 +363,7 @@ export async function voidBill(user: SessionUser, billId: string, reason: string
 export async function daySummary(shopId: string, date: string, branchId?: string | null) {
   if (!isDay(date)) throw badRequest("Invalid date");
   const br = branchId === undefined ? {} : { branchId };
-  const [byMode, voided, expenses, cashExpenses, closed, items] = await Promise.all([
+  const [byMode, voided, expenses, cashExpenses, closed, items, collected] = await Promise.all([
     db.bill.groupBy({ by: ["paymentMode"], where: { shopId, ...br, businessDate: date, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
     db.bill.count({ where: { shopId, ...br, businessDate: date, status: "VOID" } }),
     db.shopExpense.aggregate({ where: { shopId, ...br, date, deletedAt: null }, _sum: { amount: true } }),
@@ -358,6 +376,7 @@ export async function daySummary(shopId: string, date: string, branchId?: string
       orderBy: { _sum: { lineTotal: "desc" } },
       take: 10,
     }),
+    khataCollected(shopId, date, branchId),
   ]);
   const mode = (m: BillPayment) => byMode.find((x) => x.paymentMode === m)?._sum.total ?? 0;
   const sales = byMode.reduce((s, x) => s + (x._sum.total ?? 0), 0);
@@ -373,9 +392,14 @@ export async function daySummary(shopId: string, date: string, branchId?: string
     upi: mode("UPI"),
     card: mode("CARD"),
     other: mode("OTHER"),
+    /** Sold on khata (counted in sales, not yet received). */
+    credit: mode("CREDIT"),
+    /** Khata payments received this day, and the cash part of them (in the drawer). */
+    collected: collected.total,
+    collectedCash: collected.cash,
     expenses: exp,
     cashExpenses: cashExp,
-    expectedCash: mode("CASH") - cashExp,
+    expectedCash: mode("CASH") + collected.cash - cashExp,
     profit: sales - exp,
     topItems: items.map((i) => ({ name: i.name, quantity: i._sum.quantity ?? 0, amount: i._sum.lineTotal ?? 0 })),
     closed,
@@ -400,6 +424,9 @@ export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDa
     upi: s.upi,
     card: s.card,
     other: s.other,
+    credit: s.credit,
+    collected: s.collected,
+    collectedCash: s.collectedCash,
     expenses: s.expenses,
     cashExpenses: s.cashExpenses,
     expectedCash: s.expectedCash,
@@ -453,7 +480,7 @@ export async function billingReport(shopId: string, from: string, to: string, br
   if (!isDay(from) || !isDay(to) || from > to) throw badRequest("Choose a valid date range");
   const range = { gte: from, lte: to };
   const br = branchId === undefined ? {} : { branchId };
-  const [days, byMode, expenses, expByCat, items, bills] = await Promise.all([
+  const [days, byMode, expenses, expByCat, items, bills, collected] = await Promise.all([
     db.bill.groupBy({
       by: ["businessDate"],
       where: { shopId, ...br, businessDate: range, status: "PAID" },
@@ -477,6 +504,7 @@ export async function billingReport(shopId: string, from: string, to: string, br
       take: 20,
     }),
     db.bill.aggregate({ where: { shopId, ...br, businessDate: range, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
+    khataCollected(shopId, range, branchId),
   ]);
   const expByDay = new Map(expenses.map((e) => [e.date, e._sum.amount ?? 0]));
   const allDays = [...new Set([...days.map((d) => d.businessDate), ...expenses.map((e) => e.date)])].sort();
@@ -491,8 +519,10 @@ export async function billingReport(shopId: string, from: string, to: string, br
     avgBill: bills._count ? Math.round(sales / bills._count) : 0,
     expenses: totalExpenses,
     profit: sales - totalExpenses,
-    byMode: PAYMENTS.map((m) => ({
-      mode: m,
+    /** Khata payments received in the range. */
+    khataCollected: collected.total,
+    byMode: BILL_PAYMENTS.filter((m) => m !== "CREDIT" || byMode.some((x) => x.paymentMode === m)).map((m) => ({
+      mode: PAYMENT_LABEL[m],
       amount: byMode.find((x) => x.paymentMode === m)?._sum.total ?? 0,
       count: byMode.find((x) => x.paymentMode === m)?._count ?? 0,
     })),

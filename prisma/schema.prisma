@@ -324,6 +324,7 @@ model Shop {
   stockItems      StockItem[]
   expenses        ShopExpense[]
   dayCloses       DayClose[]
+  khataCustomers  KhataCustomer[]
   bulkSales       BulkOrder[]          @relation("BulkSeller")
   branches        ShopBranch[]
   stockTransfers  StockTransfer[]
@@ -1370,6 +1371,7 @@ enum BillPayment {
   UPI
   CARD
   OTHER
+  CREDIT // on the customer's khata (pay later)
 }
 
 enum BillStatus {
@@ -1379,32 +1381,34 @@ enum BillStatus {
 
 /// A counter (POS) sale. Bills can be made offline on the device and synced later: `clientId` makes sync idempotent.
 model Bill {
-  id            String      @id @default(cuid())
-  shopId        String
-  shop          Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  branchId      String? // branch; null = the main branch
-  branch        ShopBranch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  number        Int // per-shop running number, assigned when it reaches the server
-  clientId      String // generated on the device
-  token         Int? // daily token number shown to the customer
-  businessDate  String // YYYY-MM-DD (IST) of billedAt
-  status        BillStatus  @default(PAID)
-  itemCount     Float
-  subtotal      Int
-  discount      Int         @default(0)
-  total         Int
-  paymentMode   BillPayment
-  cashReceived  Int?
-  customerName  String?
-  customerPhone String?
-  cashierId     String
-  cashierName   String?
-  billedAt      DateTime // when it was billed on the device
-  syncedAt      DateTime    @default(now())
-  voidedAt      DateTime?
-  voidReason    String?
-  voidedById    String?
-  items         BillItem[]
+  id              String         @id @default(cuid())
+  shopId          String
+  shop            Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId        String? // branch; null = the main branch
+  branch          ShopBranch?    @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  number          Int // per-shop running number, assigned when it reaches the server
+  clientId        String // generated on the device
+  token           Int? // daily token number shown to the customer
+  businessDate    String // YYYY-MM-DD (IST) of billedAt
+  status          BillStatus     @default(PAID)
+  itemCount       Float
+  subtotal        Int
+  discount        Int            @default(0)
+  total           Int
+  paymentMode     BillPayment
+  cashReceived    Int?
+  khataCustomerId String? // set when the bill went on a customer's khata
+  khataCustomer   KhataCustomer? @relation(fields: [khataCustomerId], references: [id], onDelete: SetNull)
+  customerName    String?
+  customerPhone   String?
+  cashierId       String
+  cashierName     String?
+  billedAt        DateTime // when it was billed on the device
+  syncedAt        DateTime       @default(now())
+  voidedAt        DateTime?
+  voidReason      String?
+  voidedById      String?
+  items           BillItem[]
 
   @@unique([shopId, clientId])
   @@unique([shopId, number])
@@ -1452,24 +1456,27 @@ model ShopExpense {
 
 /// End-of-day close: the day's counter sales, expenses and the cash counted in the drawer.
 model DayClose {
-  id           String   @id @default(cuid())
-  shopId       String
-  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  branchKey    String   @default("") // branch id; "" = the main branch
-  businessDate String
-  billCount    Int
-  sales        Int
-  cash         Int
-  upi          Int
-  card         Int
-  other        Int
-  expenses     Int
-  cashExpenses Int
-  expectedCash Int
-  countedCash  Int?
-  note         String?
-  closedById   String
-  closedAt     DateTime @default(now())
+  id            String   @id @default(cuid())
+  shopId        String
+  shop          Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchKey     String   @default("") // branch id; "" = the main branch
+  businessDate  String
+  billCount     Int
+  sales         Int
+  cash          Int
+  upi           Int
+  card          Int
+  other         Int
+  credit        Int      @default(0) // sales put on khata
+  collected     Int      @default(0) // khata payments received
+  collectedCash Int      @default(0) // ...of which in cash (goes into the drawer)
+  expenses      Int
+  cashExpenses  Int
+  expectedCash  Int
+  countedCash   Int?
+  note          String?
+  closedById    String
+  closedAt      DateTime @default(now())
 
   @@unique([shopId, branchKey, businessDate])
 }
@@ -1628,4 +1635,57 @@ model StockTransferItem {
   quantityReceived Float? // less than sent = short / damaged on the way
 
   @@index([transferId])
+}
+
+// ───────────── Khata (customer credit) for billing shops ─────────────
+
+/**
+ * A regular customer who buys now and pays later. Shared by all branches of the shop.
+ */
+model KhataCustomer {
+  id          String    @id @default(cuid())
+  shopId      String
+  shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name        String
+  phone       String? // 10-digit mobile; unique in the shop when given
+  note        String?
+  balance     Int       @default(0) // paise the customer owes (negative = paid in advance)
+  creditLimit Int? // warn at the counter above this
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  archivedAt  DateTime?
+
+  entries KhataEntry[]
+  bills   Bill[]
+
+  @@unique([shopId, phone])
+  @@index([shopId, archivedAt])
+}
+
+enum KhataEntryType {
+  CREDIT // customer took goods (a bill, or an amount written in)
+  PAYMENT // customer paid
+}
+
+model KhataEntry {
+  id            String         @id @default(cuid())
+  shopId        String
+  customerId    String
+  customer      KhataCustomer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  branchId      String? // where it was recorded; null = main branch
+  type          KhataEntryType
+  amount        Int // paise, always positive
+  paymentMode   BillPayment? // for payments: CASH / UPI / CARD / OTHER
+  billId        String? // the bill this came from
+  billNumber    Int?
+  businessDate  String // YYYY-MM-DD (IST)
+  note          String?
+  createdById   String
+  createdByName String?
+  createdAt     DateTime       @default(now())
+  deletedAt     DateTime?
+
+  @@index([customerId, createdAt])
+  @@index([shopId, businessDate])
+  @@index([billId])
 }

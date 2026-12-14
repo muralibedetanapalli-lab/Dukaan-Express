@@ -18,6 +18,8 @@ export type ReceiptBill = {
   cashReceived: number | null;
   customerName?: string | null;
   customerPhone?: string | null;
+  /** Khata bills: what the customer paid at the counter (the rest is on their khata). */
+  paidNow?: number | null;
 };
 
 type Line = { text: string; align?: "left" | "center" | "right"; bold?: boolean; big?: boolean };
@@ -90,7 +92,11 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
     L.push({ text: pair("Discount", `-${rs(b.discount)}`, width) });
   }
   L.push({ text: pair("TOTAL", `Rs.${rs(b.total)}`, width), bold: true, big: width >= 40 });
-  L.push({ text: pair("Paid by", b.paymentMode, width) });
+  if (b.paymentMode === "CREDIT") {
+    const paid = Math.min(b.paidNow ?? 0, b.total);
+    if (paid > 0) L.push({ text: pair("Paid now", rs(paid), width) });
+    L.push({ text: pair("On khata", rs(b.total - paid), width), bold: true });
+  } else L.push({ text: pair("Paid by", b.paymentMode, width) });
   if (b.paymentMode === "CASH" && b.cashReceived && b.cashReceived > b.total) {
     L.push({ text: pair("Cash received", rs(b.cashReceived), width) });
     L.push({ text: pair("Change", rs(b.cashReceived - b.total), width) });

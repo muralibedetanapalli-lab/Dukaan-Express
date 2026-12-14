@@ -148,6 +148,12 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 <span className="font-semibold tabular-nums">{formatINR(m.amount)}</span>
               </p>
             ))}
+            {r.khataCollected > 0 && (
+              <p className="flex justify-between border-t pt-2 text-sm">
+                <span>Khata payments received</span>
+                <span className="font-semibold tabular-nums">{formatINR(r.khataCollected)}</span>
+              </p>
+            )}
           </Card>
           <Card className="gap-2 p-4">
             <p className="font-semibold">Best sellers</p>
