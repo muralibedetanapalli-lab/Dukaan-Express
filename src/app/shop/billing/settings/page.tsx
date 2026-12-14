@@ -19,6 +19,8 @@ export default async function BillingSettingsPage() {
         billUpiId: shop.billUpiId ?? "",
         logoUrl: shop.logoUrl,
         shopName: shop.name,
+        // Billing from a stock list needs the Inventory module (billing-only shops).
+        productsLocked: shop.mode === "BILLING" && !shop.moduleInventory,
       }}
     />
   );

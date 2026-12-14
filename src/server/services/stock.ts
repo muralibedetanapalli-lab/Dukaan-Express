@@ -6,6 +6,7 @@ import type { SessionUser } from "@/server/auth/session";
 import { audit } from "./audit";
 import { istDate } from "./billing";
 import { billingScope, incomingCount } from "./branches";
+import { requireModule } from "./plan";
 
 /**
  * Billing-only shops' own inventory and menu (shops that also sell online keep using the shared online product list).
@@ -22,9 +23,10 @@ export const STOCK_UNITS = ["kg", "g", "l", "ml", "pcs", "pack", "dozen", "box"]
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /** Inventory and menu screens are for billing-only shops; cashiers may record stock use but not change the setup. */
-async function ownShop(user: SessionUser, opts: { owner?: boolean } = {}) {
+async function ownShop(user: SessionUser, opts: { owner?: boolean; inventory?: boolean } = {}) {
   const scope = await billingScope(user);
   if (scope.shop.mode !== "BILLING") throw forbidden("This shop uses the shared online product list. Manage it in Inventory.");
+  if (opts.inventory) requireModule(scope.shop, "inventory");
   if (opts.owner && user.role !== "SHOP_OWNER") throw forbidden("Only the shop owner can do this");
   return scope;
 }
@@ -32,7 +34,7 @@ async function ownShop(user: SessionUser, opts: { owner?: boolean } = {}) {
 // ───────────────────────────── Inventory ─────────────────────────────
 
 export async function stockOverview(user: SessionUser) {
-  const { shop, branch, branches } = await ownShop(user);
+  const { shop, branch, branches } = await ownShop(user, { inventory: true });
   const [categories, incoming] = await Promise.all([
     db.stockCategory.findMany({
       where: { shopId: shop.id },
@@ -47,7 +49,7 @@ export async function stockOverview(user: SessionUser) {
 export const zStockCategory = z.object({ name: z.string().trim().min(2).max(40) });
 
 export async function addStockCategory(user: SessionUser, input: z.infer<typeof zStockCategory>) {
-  const { shop, branchId } = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true, inventory: true });
   const clash = await db.stockCategory.findFirst({ where: { shopId: shop.id, name: { equals: input.name, mode: "insensitive" } } });
   if (clash) throw conflict(`You already have a “${clash.name}” category`);
   const count = await db.stockCategory.count({ where: { shopId: shop.id } });
@@ -55,14 +57,14 @@ export async function addStockCategory(user: SessionUser, input: z.infer<typeof 
 }
 
 export async function renameStockCategory(user: SessionUser, id: string, input: z.infer<typeof zStockCategory>) {
-  const { shop, branchId } = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true, inventory: true });
   const r = await db.stockCategory.updateMany({ where: { id, shopId: shop.id }, data: { name: input.name } });
   if (r.count !== 1) throw notFound("Category");
   return { ok: true };
 }
 
 export async function deleteStockCategory(user: SessionUser, id: string) {
-  const { shop, branchId } = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true, inventory: true });
   const items = await db.stockItem.count({ where: { categoryId: id, shopId: shop.id, deletedAt: null } });
   if (items) throw conflict("Move or delete the items in this category first");
   await db.stockItem.deleteMany({ where: { categoryId: id, shopId: shop.id, deletedAt: { not: null } } }).catch(() => undefined);
@@ -82,7 +84,7 @@ export const zStockItem = z.object({
 });
 
 export async function addStockItem(user: SessionUser, input: z.infer<typeof zStockItem>) {
-  const { shop, branchId } = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true, inventory: true });
   const cat = await db.stockCategory.findFirst({ where: { id: input.categoryId, shopId: shop.id } });
   if (!cat) throw notFound("Category");
   const dup = await db.stockItem.findFirst({ where: { shopId: shop.id, branchId, deletedAt: null, name: { equals: input.name, mode: "insensitive" } } });
@@ -115,7 +117,7 @@ export const zStockItemUpdate = z.object({
 });
 
 export async function updateStockItem(user: SessionUser, id: string, input: z.infer<typeof zStockItemUpdate>) {
-  const { shop, branchId } = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true, inventory: true });
   if (input.categoryId && !(await db.stockCategory.findFirst({ where: { id: input.categoryId, shopId: shop.id } }))) throw notFound("Category");
   const r = await db.stockItem.updateMany({
     where: { id, shopId: shop.id, branchId, deletedAt: null },
@@ -126,7 +128,7 @@ export async function updateStockItem(user: SessionUser, id: string, input: z.in
 }
 
 export async function deleteStockItem(user: SessionUser, id: string) {
-  const { shop, branchId } = await ownShop(user, { owner: true });
+  const { shop, branchId } = await ownShop(user, { owner: true, inventory: true });
   const r = await db.stockItem.updateMany({ where: { id, shopId: shop.id, branchId, deletedAt: null }, data: { deletedAt: new Date() } });
   if (r.count !== 1) throw notFound("Item");
   await audit(actorOf(user), "stock.item_delete", "StockItem", id);
@@ -146,7 +148,7 @@ export const zStockMove = z.object({
 
 /** Stock in / out / count, with history. A paid purchase also becomes an expense (so P&L includes it). */
 export async function moveStock(user: SessionUser, itemId: string, input: z.infer<typeof zStockMove>) {
-  const { shop, branchId } = await ownShop(user);
+  const { shop, branchId } = await ownShop(user, { inventory: true });
   if (input.type === "PURCHASE" && user.role !== "SHOP_OWNER") throw forbidden("Only the shop owner can add purchases");
   const item = await db.stockItem.findFirst({ where: { id: itemId, shopId: shop.id, branchId, deletedAt: null } });
   if (!item) throw notFound("Item");
@@ -192,7 +194,7 @@ export async function moveStock(user: SessionUser, itemId: string, input: z.infe
 }
 
 export async function stockHistory(user: SessionUser, itemId: string) {
-  const { shop, branchId } = await ownShop(user);
+  const { shop, branchId } = await ownShop(user, { inventory: true });
   const item = await db.stockItem.findFirst({ where: { id: itemId, shopId: shop.id, branchId } });
   if (!item) throw notFound("Item");
   return db.stockMovement.findMany({ where: { itemId }, orderBy: { createdAt: "desc" }, take: 30 });

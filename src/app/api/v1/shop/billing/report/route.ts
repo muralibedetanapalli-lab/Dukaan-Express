@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireModule } from "@/server/services/plan";
 import { api } from "@/server/http";
 import { billingReport } from "@/server/services/billing";
 import { billingScope } from "@/server/services/branches";
@@ -66,6 +67,7 @@ export const GET = api(
   async ({ user, query }) => {
     // The current branch, or every branch together with branch=all.
     const { shop, branch, branches, branchId } = await billingScope(user);
+    requireModule(shop, "accounts");
     const all = query.branch === "all";
     const r = await billingReport(shop.id, query.from, query.to, all ? undefined : branchId);
     if (query.format === "json") return Response.json({ data: r });

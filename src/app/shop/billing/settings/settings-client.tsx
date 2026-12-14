@@ -19,6 +19,7 @@ import { ImageUploader } from "@/components/shared/image-uploader";
 
 type S = {
   billingStyle: "PRODUCTS" | "MENU";
+  productsLocked?: boolean;
   tokensEnabled: boolean;
   receiptFooter: string;
   nonGst: boolean;
@@ -196,7 +197,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
               <button
                 key={k}
                 type="button"
-                disabled={!owner}
+                disabled={!owner || (k === "PRODUCTS" && s.productsLocked && s.billingStyle !== "PRODUCTS")}
                 onClick={() => setS({ ...s, billingStyle: k })}
                 className={cn(
                   "rounded-lg border p-2 text-left text-sm disabled:opacity-60",
@@ -204,7 +205,9 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
                 )}
               >
                 <span className="block font-semibold">{label}</span>
-                <span className="text-xs text-muted-foreground">{hint}</span>
+                <span className="text-xs text-muted-foreground">
+                  {k === "PRODUCTS" && s.productsLocked && s.billingStyle !== "PRODUCTS" ? "Needs the Inventory add-on" : hint}
+                </span>
               </button>
             ))}
           </div>

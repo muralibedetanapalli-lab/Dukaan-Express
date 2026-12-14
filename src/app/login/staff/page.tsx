@@ -17,7 +17,7 @@ export default async function StaffLoginPage() {
       </p>
       <Suspense>
         {/* Rider signup belongs to the Rider app (and the website), not the Partner app. */}
-        <StaffLoginForm showRiderSignup={app !== "shop"} />
+        <StaffLoginForm showRiderSignup={app !== "shop"} showPartnerSignup={app !== "rider"} />
       </Suspense>
       {app !== "shop" && app !== "rider" && (
         <p className="mt-8 text-center text-xs text-muted-foreground">

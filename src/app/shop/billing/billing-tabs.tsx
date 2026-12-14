@@ -23,8 +23,8 @@ const TRANSFERS = { href: "/shop/stock/transfers", label: "Stock transfers", ico
  * Billing screens this person can open. The web sidebar lists them; phones show them as tabs.
  * Cashiers at a shop with several branches also receive stock transfers (owners find them under Inventory).
  */
-export function billingLinks(owner: boolean, ownMenu: boolean, transfers = false) {
-  const tabs = TABS.filter((t) => (t.who === "all" || (t.who === "owner") === owner) && (!t.menuOnly || ownMenu));
+export function billingLinks(owner: boolean, ownMenu: boolean, transfers = false, accounts = true) {
+  const tabs = TABS.filter((t) => (t.who === "all" || (t.who === "owner") === owner) && (!t.menuOnly || ownMenu) && (accounts || t.href !== "/shop/billing/expenses"));
   return !owner && transfers ? [...tabs, TRANSFERS] : tabs;
 }
 
@@ -32,19 +32,22 @@ export function BillingTabs({
   owner,
   ownMenu,
   transfers = false,
+  accounts = true,
 }: {
   owner: boolean;
   /** billing-only restaurant with its own menu */
   ownMenu: boolean;
   /** shop has more than one branch */
   transfers?: boolean;
+  /** Accounts module on (cashiers record expenses there) */
+  accounts?: boolean;
 }) {
   const path = usePathname();
   return (
     // On the web these are in the sidebar.
     <nav className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] md:hidden">
       <div className="flex w-max gap-1.5">
-        {billingLinks(owner, ownMenu, transfers).map((t) => {
+        {billingLinks(owner, ownMenu, transfers, accounts).map((t) => {
           const on = t.href === "/shop/billing" ? path === t.href : path.startsWith(t.href);
           return (
             <Link

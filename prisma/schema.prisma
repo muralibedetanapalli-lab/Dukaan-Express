@@ -299,6 +299,12 @@ model Shop {
   /// Billing-only shops with more than one branch: the first branch's name (rows with no branchId belong to it).
   mainBranchName      String         @default("Main branch")
   transferSeq         Int            @default(0) // last stock transfer number issued
+  /// Plan: FREE (self signup) gets billing + menu and one outlet; the admin unlocks paid modules per shop.
+  plan                ShopPlan       @default(PAID)
+  moduleInventory     Boolean        @default(true) // stock tracking (billing-only shops)
+  moduleAccounts      Boolean        @default(true) // profit & loss, expenses, reports
+  maxOutlets          Int? // outlets (branches incl. the main one) allowed; null = no limit
+  selfSignup          Boolean        @default(false) // created by the owner from the signup page
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
   deletedAt           DateTime?
@@ -1338,6 +1344,11 @@ model BulkOrderItem {
   lineTotal   Int
 
   @@index([bulkOrderId])
+}
+
+enum ShopPlan {
+  FREE
+  PAID
 }
 
 enum ShopMode {

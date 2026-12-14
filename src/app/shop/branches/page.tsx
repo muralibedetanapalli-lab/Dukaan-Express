@@ -20,7 +20,7 @@ export default async function BranchesPage() {
         title="Branches"
         description="Each branch has its own stock, counter, bills, cashiers and day close. Your menu and stock categories are shared. Move stock between branches with transfers."
       />
-      <BranchesClient {...data} />
+      <BranchesClient {...data} maxOutlets={shop.maxOutlets} />
     </div>
   );
 }

@@ -13,6 +13,8 @@ import { fmtDateTime } from "@/lib/format";
 import { ShopForm } from "../shop-form";
 import { regionFor } from "@/server/services/dealer";
 import { ShopDealerCard } from "./shop-dealer";
+import { ShopPlanCard } from "./shop-plan";
+import { branchesOf } from "@/server/services/branches";
 import { ErpLink } from "@/components/admin/erp-link";
 import { AgreementCard } from "@/components/shared/agreement-card";
 import { agreementSummary } from "@/server/services/agreement";
@@ -87,6 +89,12 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
         }
       />
       {(!shop.agreementAcceptedAt || agreement) && <AgreementCard shopId={id} agreement={agreement} hasOwner={!!shop.owner?.user.email} admin billingOnly={shop.mode === "BILLING"} />}
+      <ShopPlanCard
+        shopId={id}
+        selfSignup={shop.selfSignup}
+        outlets={(await branchesOf(shop)).length}
+        initial={{ plan: shop.plan, moduleInventory: shop.moduleInventory, moduleAccounts: shop.moduleAccounts, maxOutlets: shop.maxOutlets }}
+      />
       <ShopDealerCard
         shopId={id}
         dealerId={shop.dealerId}

@@ -3,6 +3,7 @@ import { ChevronDown, Download, FileDown, FileSpreadsheet, FileText } from "luci
 import { getSessionUser } from "@/server/auth/session";
 import { billingReport, istDate, istDaysAgo } from "@/server/services/billing";
 import { billingScope } from "@/server/services/branches";
+import { LOCKED_COPY, LockedModule } from "../../locked-module";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -20,6 +21,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const user = (await getSessionUser())!;
   if (user.role !== "SHOP_OWNER") redirect("/shop/billing");
   const { shop, branch, branches } = await billingScope(user);
+  if (!shop.moduleAccounts) return <LockedModule {...LOCKED_COPY.accounts} />;
   const multi = branches.length > 1;
   const all = multi && sp.branch === "all";
   const to = isDay(sp.to) ? sp.to! : istDate();

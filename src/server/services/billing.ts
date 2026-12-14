@@ -12,6 +12,7 @@ import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
 import { billingScope } from "./branches";
 import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, reverseBillOnKhata } from "./khata";
 import { zBillKhata } from "./khata-schema";
+import { requireModule } from "./plan";
 import { sendWelcome } from "./welcome";
 
 /**
@@ -458,6 +459,7 @@ export const zExpense = z.object({
 
 export async function addExpense(user: SessionUser, input: z.infer<typeof zExpense>) {
   const { shop, branchId } = await billingScope(user);
+  requireModule(shop, "accounts");
   if (input.date > istDate()) throw badRequest("Expense date can't be in the future");
   const e = await db.shopExpense.create({ data: { shopId: shop.id, branchId, ...input, note: input.note || null, createdById: user.id } });
   await audit(actorOf(user), "billing.expense_add", "ShopExpense", e.id, { after: input });
@@ -467,6 +469,7 @@ export async function addExpense(user: SessionUser, input: z.infer<typeof zExpen
 export async function deleteExpense(user: SessionUser, id: string) {
   requireOwner(user);
   const shop = await billingShopFor(user);
+  requireModule(shop, "accounts");
   const r = await db.shopExpense.updateMany({ where: { id, shopId: shop.id, deletedAt: null }, data: { deletedAt: new Date() } });
   if (r.count !== 1) throw notFound("Expense");
   await audit(actorOf(user), "billing.expense_delete", "ShopExpense", id);
@@ -565,6 +568,8 @@ export const zBillingSettings = z.object({
 export async function updateBillingSettings(user: SessionUser, input: z.infer<typeof zBillingSettings>) {
   requireOwner(user);
   const shop = await billingShopFor(user);
+  // Billing from a stock list needs Inventory; without it the shop bills from its menu.
+  if (input.billingStyle === "PRODUCTS" && shop.mode === "BILLING" && shop.billingStyle !== "PRODUCTS") requireModule(shop, "inventory");
   await db.shop.update({
     where: { id: shop.id },
     data: {

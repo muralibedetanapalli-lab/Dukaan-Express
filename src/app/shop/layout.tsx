@@ -47,6 +47,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
         }}
         shops={[]}
         ownerName={user.name ?? "Cashier"}
+        plan={{ free: shop.plan === "FREE", inventory: shop.moduleInventory, accounts: shop.moduleAccounts }}
         branch={await branchFor(shop)}
       >
         {children}
@@ -92,6 +93,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
       }}
       shops={shops.map((s) => ({ id: s.id, name: s.name }))}
       ownerName={user.name ?? "Owner"}
+      plan={{ free: shop.plan === "FREE", inventory: shop.moduleInventory, accounts: shop.moduleAccounts }}
       branch={await branchFor(shop)}
     >
       {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={sent?.sentTo ?? null} /> : children}

@@ -20,12 +20,18 @@ const PHONE_RE = /^[6-9]\d{9}$/;
  * "Create account" stays disabled until the email is verified and every field is valid.
  * With `riderAreas` it is the Dukaan Rider signup: the rider also picks the area they will work in.
  */
-export function SignupForm({ riderAreas }: { riderAreas?: { id: string; city: string; state: string; shops: number }[] } = {}) {
+export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id: string; city: string; state: string; shops: number }[]; partner?: boolean } = {}) {
   const router = useRouter();
   const rider = !!riderAreas;
+  // Dukaan Partner: a shop owner signing up their shop (free plan).
+  const [shopName, setShopName] = useState("");
+  const [shopAddress, setShopAddress] = useState("");
+  const [city, setCity] = useState("");
+  const [pincode, setPincode] = useState("");
+  const shopOk = !partner || (shopName.trim().length >= 2 && shopAddress.trim().length >= 5 && city.trim().length >= 2 && /^\d{6}$/.test(pincode));
   const [areaId, setAreaId] = useState("");
   const nextParam = useSearchParams().get("next");
-  const next = rider ? "/rider" : safeNext(nextParam);
+  const next = rider ? "/rider" : partner ? "/shop/billing" : safeNext(nextParam);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
@@ -48,7 +54,7 @@ export function SignupForm({ riderAreas }: { riderAreas?: { id: string; city: st
   const emailValid = EMAIL_RE.test(email.trim());
   const phoneValid = PHONE_RE.test(phone);
   const mismatch = confirm.length > 0 && confirm !== password;
-  const canCreate = verified && name.trim().length >= 2 && phoneValid && passwordOk(password) && password === confirm && (!rider || !!areaId) && !busy;
+  const canCreate = verified && name.trim().length >= 2 && phoneValid && passwordOk(password) && password === confirm && (!rider || !!areaId) && shopOk && !busy;
 
   async function sendCode() {
     setBusy("send");
@@ -92,7 +98,19 @@ export function SignupForm({ riderAreas }: { riderAreas?: { id: string; city: st
     if (!canCreate || !token) return;
     setBusy("create");
     try {
-      if (rider) {
+      if (partner) {
+        await api("/partner-signup", {
+          body: {
+            name: name.trim(),
+            phone,
+            email: email.trim(),
+            password,
+            verificationToken: token,
+            shop: { name: shopName.trim(), address: shopAddress.trim(), city: city.trim(), pincode },
+          },
+        });
+        toast.success("Your shop is ready. Add your menu and start billing!");
+      } else if (rider) {
         await api("/rider-signup", { body: { name: name.trim(), phone, email: email.trim(), password, areaId, verificationToken: token } });
         toast.success("Account created! Now upload your documents.");
       } else {
@@ -132,6 +150,30 @@ export function SignupForm({ riderAreas }: { riderAreas?: { id: string; city: st
         </div>
         {phone.length === 10 && !phoneValid && <p className="text-xs text-destructive">Enter a valid 10-digit Indian mobile number</p>}
       </div>
+
+      {partner && (
+        <div className="grid gap-3 rounded-xl border p-3">
+          <p className="text-sm font-semibold">Your shop</p>
+          <div className="grid gap-2">
+            <Label htmlFor="shopname">Shop name</Label>
+            <Input id="shopname" value={shopName} onChange={(e) => setShopName(e.target.value)} maxLength={80} className="h-11" placeholder="e.g. Sri Lakshmi Tiffins" />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="shopaddr">Address (printed on bills)</Label>
+            <Input id="shopaddr" value={shopAddress} onChange={(e) => setShopAddress(e.target.value)} maxLength={200} className="h-11" placeholder="Shop no., street, area" />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="grid gap-2">
+              <Label htmlFor="city">City</Label>
+              <Input id="city" value={city} onChange={(e) => setCity(e.target.value)} maxLength={60} className="h-11" />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="pincode">Pincode</Label>
+              <Input id="pincode" inputMode="numeric" value={pincode} onChange={(e) => setPincode(e.target.value.replace(/\D/g, "").slice(0, 6))} className="h-11" />
+            </div>
+          </div>
+        </div>
+      )}
 
       {rider && (
         <div className="grid gap-2">
@@ -247,7 +289,7 @@ export function SignupForm({ riderAreas }: { riderAreas?: { id: string; city: st
       </p>
       <p className="text-center text-sm text-muted-foreground">
         Already have an account?{" "}
-        <Link href={rider ? "/login/staff?next=/rider" : next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`} className="font-semibold text-primary hover:underline">
+        <Link href={rider ? "/login/staff?next=/rider" : partner ? "/login/staff" : next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`} className="font-semibold text-primary hover:underline">
           Log in
         </Link>
       </p>

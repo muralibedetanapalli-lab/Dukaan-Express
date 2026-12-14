@@ -7,6 +7,7 @@ import type { SessionUser } from "@/server/auth/session";
 import { zPhone } from "@/server/http";
 import { audit } from "./audit";
 import { billingShopFor } from "./billing";
+import { requireOutletRoom } from "./plan";
 
 /**
  * Branches of a billing-only shop. Each branch has its own stock, counter, bills, cashiers, expenses and day close;
@@ -106,6 +107,7 @@ export const zBranch = z.object({
 export async function addBranch(user: SessionUser, input: z.infer<typeof zBranch>) {
   const { shop, branches } = await ownerScope(user);
   if (branches.some((b) => b.name.toLowerCase() === input.name.toLowerCase())) throw conflict(`You already have a branch called “${input.name}”`);
+  requireOutletRoom(shop, branches.length);
   if (branches.length >= 50) throw badRequest("A shop can have up to 50 branches");
   const from = input.copyItemsFrom ? await branchOf(shop, input.copyItemsFrom) : null;
   const created = await db.$transaction(async (tx) => {

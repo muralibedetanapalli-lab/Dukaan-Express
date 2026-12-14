@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, errorMessage } from "@/lib/api-client";
 
-export function StaffLoginForm({ showRiderSignup = true }: { showRiderSignup?: boolean }) {
+export function StaffLoginForm({ showRiderSignup = true, showPartnerSignup = true }: { showRiderSignup?: boolean; showPartnerSignup?: boolean }) {
   const router = useRouter();
   const next = useSearchParams().get("next");
   const [email, setEmail] = useState("");
@@ -63,6 +63,14 @@ export function StaffLoginForm({ showRiderSignup = true }: { showRiderSignup?: b
       <Button type="submit" size="lg" disabled={busy}>
         {busy && <Loader2 className="animate-spin" />} Sign in
       </Button>
+      {showPartnerSignup && (
+        <p className="text-center text-sm text-muted-foreground">
+          New shop?{" "}
+          <Link href="/partner-signup" className="font-semibold text-primary hover:underline">
+            Start billing free
+          </Link>
+        </p>
+      )}
       {showRiderSignup && (
         <p className="text-center text-sm text-muted-foreground">
           Want to deliver with us?{" "}

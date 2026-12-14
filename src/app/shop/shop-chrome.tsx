@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowLeftRight, Boxes, Calculator, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Store, Warehouse } from "lucide-react";
+import { ArrowLeftRight, Boxes, Calculator, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -45,10 +45,18 @@ const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
 };
 const MOBILE_SLOTS = 6;
 
+/** Paid modules the shop's plan doesn't include show a lock (their screens explain how to get them). */
+export type ShopPlanInfo = { free: boolean; inventory: boolean; accounts: boolean };
+const LOCKS: { href: string; key: "inventory" | "accounts" }[] = [
+  { href: "/shop/stock", key: "inventory" },
+  { href: "/shop/accounts", key: "accounts" },
+];
+const lockedBy = (plan: ShopPlanInfo, href: string) => LOCKS.some((l) => href.startsWith(l.href) && !plan[l.key]);
+
 type Link_ = { href: string; label: string; icon: (typeof ITEMS)["home"]["icon"]; exact?: boolean };
 /** Web sidebar: billing screens are listed in it instead of as tabs. */
-function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch: boolean): { title?: string; items: Link_[] }[] {
-  const billing = (owner: boolean) => billingLinks(owner, ownMenu, multiBranch).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
+function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch: boolean, plan: ShopPlanInfo): { title?: string; items: Link_[] }[] {
+  const billing = (owner: boolean) => billingLinks(owner, ownMenu, multiBranch && plan.inventory, plan.accounts).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
   if (cashier) return [{ items: billing(false) }];
   const online = [{ ...ITEMS.home, exact: true }, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings];
   if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.invoices, ITEMS.settings] }];
@@ -67,6 +75,7 @@ export function ShopChrome({
   shop,
   shops,
   ownerName,
+  plan = { free: false, inventory: true, accounts: true },
   cashier = false,
   branch = null,
   children,
@@ -74,6 +83,7 @@ export function ShopChrome({
   shop: { id: string; name: string; acceptingOrders: boolean; isActive: boolean; approvalStatus: string; agreementSigned: boolean; mode: Mode; ownMenu?: boolean };
   shops: { id: string; name: string }[];
   ownerName: string;
+  plan?: ShopPlanInfo;
   /** Billing-only shops: the branch being worked at, and (owners) the branches to switch between. */
   branch?: { current: string; name: string; list: { key: string; name: string }[] } | null;
   /** Cashiers only see billing. */
@@ -85,7 +95,7 @@ export function ShopChrome({
   const [accepting, setAccepting] = useState(shop.acceptingOrders);
   const [collapsed, setCollapsed] = useState(false);
   const multiBranch = !!branch && branch.list.length > 1;
-  const sections = webSections(shop.mode, cashier, !!shop.ownMenu, multiBranch);
+  const sections = webSections(shop.mode, cashier, !!shop.ownMenu, multiBranch, plan);
   const branchLabel = multiBranch ? branch!.name : null;
   const nav = cashier ? [] : NAV[shop.mode];
   const online = shop.mode !== "BILLING" && !cashier;
@@ -196,13 +206,24 @@ export function ShopChrome({
                   )}
                 >
                   <n.icon className={cn("size-5 shrink-0", webActive(n) && "text-emerald-400")} />
-                  {!collapsed && <span className="truncate">{n.label}</span>}
+                  {!collapsed && <span className="flex-1 truncate">{n.label}</span>}
+                  {!collapsed && lockedBy(plan, n.href) && <Lock className="size-3.5 shrink-0 opacity-60" aria-label="Paid add-on" />}
                 </Link>
               ))}
             </div>
           ))}
         </nav>
         <div className="space-y-1 border-t border-slate-800 p-3">
+          {plan.free && !cashier && (
+            <Link
+              href="/shop/plan"
+              title="Free plan"
+              className={cn("flex items-center gap-3 rounded-lg bg-emerald-500/15 px-3 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/25", collapsed && "justify-center px-0")}
+            >
+              <Sparkles className="size-5 shrink-0" />
+              {!collapsed && <span className="truncate">Free plan · Add-ons</span>}
+            </Link>
+          )}
           {shops.length > 1 && (
             <DropdownMenu>
               <DropdownMenuTrigger
@@ -272,6 +293,16 @@ export function ShopChrome({
                       {s.name}
                     </DropdownMenuItem>
                   ))}
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {plan.free && !cashier && (
+                <>
+                  <DropdownMenuItem asChild>
+                    <Link href="/shop/plan">
+                      <Sparkles /> Free plan · Add-ons
+                    </Link>
+                  </DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </>
               )}
