@@ -1,0 +1,260 @@
+import { PARTNER_MANUAL } from "./partner-manual";
+
+/**
+ * The partner knowledge base: every manual and how-to guide for Dukaan Partner.
+ * `for` decides who sees an article: shop owners, outlet staff (counter / kitchen logins) and dealers.
+ * Bodies are Markdown (see components/kb/markdown.tsx); `kb:slug` links to another article.
+ */
+export type KbAudience = "owner" | "staff" | "dealer";
+export type KbArticle = { slug: string; title: string; summary: string; group: string; for: KbAudience[]; minutes: number; body: string; download?: { href: string; label: string } };
+
+const startBillingFree = `
+Any shop owner can start billing on Dukaan Express on their own, in a few minutes, on the **Free plan**. No visit, no agreement and no payment needed.
+
+## Sign up
+
+1. Open **Dukaan Partner** (or the website) and go to the **Staff login**.
+2. Tap **New shop? Start billing free**.
+3. Enter your name, mobile number, email and a password. Verify the email with the code sent to it.
+4. Enter your shop's name, address, city and pincode.
+5. Tap **Create account**. You land straight on **New bill**.
+
+> The Dukaan Express team gets a note that your shop signed up, in case you need help getting started.
+
+## What the Free plan includes
+
+- Counter billing: printed bills, bills on WhatsApp, and UPI QR to collect payment
+- Your own **menu**: items and prices (see [Counter billing](kb:counter-billing))
+- **Khata**: customers who buy now and pay later (see [Khata](kb:khata))
+- Cashiers and **Close day**
+- **1 outlet**
+
+## Paid add-ons
+
+These cost extra. On the Free plan they show a **lock** in the menu, and opening them explains what they do.
+
+| Add-on | What it gives you |
+|---|---|
+| **More outlets** | More than one outlet (branch) under one account, with separate bills and stock |
+| **Inventory** | Stock for every item: purchases, use, wastage, low-stock alerts, transfers between outlets |
+| **Accounts (P&L)** | Expenses, profit & loss, and reports you can download as Excel or PDF |
+| **Online orders** | Your shop listed in the Dukaan Express app for home delivery |
+
+See what you have in **Free plan · Add-ons** at the bottom of the menu. To add any of them, use **Contact admin for more details** on that page (call, WhatsApp or email). Once the Dukaan Express team switches an add-on on, you get a notification and it unlocks straight away.
+`;
+
+const counterBilling = `
+**New bill** is the billing counter. It works on a phone, a tablet or a computer, and keeps working without internet.
+
+## Make a bill
+
+1. Tap items to add them. Tap again to add one more, or change the quantity on the bill.
+2. Use **Search** (or scan a barcode, for product lists) to find an item quickly.
+3. Something not in your list? Tap **Custom item**, enter a name and price. It's only added to this bill.
+4. Add a **Discount** if needed, then tap **Checkout**.
+5. Choose how the customer pays: **Cash**, **UPI**, **Card**, **Other** or **Khata**.
+6. Tap **Complete bill**. The bill prints (if a printer is connected) and you can send it on WhatsApp.
+
+For **cash**, enter what the customer gave and the app shows the change. For **UPI**, a QR code shows on the screen: the customer scans it with any UPI app. Check the money has arrived in your UPI app before completing the bill.
+
+> To show the UPI QR, the owner adds the shop's UPI ID (like *shopname@okaxis*) in **Billing → Printer & settings**.
+
+## Items sold by weight
+
+Kiranas can sell loose items by **kg, g, litre or ml** (set the item's unit in Inventory). Tapping such an item asks how much: type the weight, for example 0.75 kg, and the price is worked out.
+
+## Hold a bill
+
+Customer still deciding? Tap **Hold** to put the bill aside and serve the next customer. Held bills wait at the top of the screen: tap one to **resume** it.
+
+## Without internet
+
+If the internet drops, bills are **saved on the phone** and get their bill number when the phone is back online. Keep billing as normal; don't log out until they have synced.
+
+## Menu or product list
+
+In **Printer & settings**, the owner chooses what the counter bills from:
+
+- **Menu** (restaurants, tiffin centres, cafes): tap tiles; items are added under **Billing → Menu**. Ready items sent by a central kitchen also show here with the quantity left (see [Inventory and transfers](kb:inventory-and-transfers)).
+- **Product list** (kiranas, supermarkets): search or scan; stock is counted. Needs the Inventory add-on.
+
+## Bills, cancelling and receipts
+
+- **Bills** lists the day's bills. Open one to reprint or share it.
+- Only the **owner** can cancel a bill (with a reason). It no longer counts in sales and its items go back to stock.
+- **Printer & settings** has the shop logo printed at the top of bills, a thank-you line, token numbers that restart every day, and automatic printing after each bill.
+- Shops not registered for GST can turn on **Bills without GST (Bill of Supply)**.
+
+See also [Bluetooth bill printer](kb:printer) and [Close day and reports](kb:close-day-and-reports).
+`;
+
+const khata = `
+**Khata** is for regular customers who buy now and pay later. Find it in **Billing → Khata**.
+
+## Add a customer
+
+Tap **New khata customer** and enter the name, mobile (optional, but it lets you send WhatsApp reminders), what they **already owe**, and an optional **credit limit**.
+
+## Bill on khata
+
+1. Make the bill as usual and tap **Checkout**.
+2. Choose **Khata** and pick the customer (search by name or mobile), or add a new one there.
+3. If they pay part now, enter it in **Paid now**. The rest goes on their khata.
+4. The screen shows their **khata after this bill**. If it goes over their credit limit, you'll see a warning.
+
+The receipt shows what was paid now and what went **on khata**.
+
+## Record a payment
+
+Open the customer and tap **Receive payment**. Enter the amount and how they paid (cash, UPI, card or other). Cash payments count in the day's cash at **Close day**.
+
+## Statement and reminders
+
+Each customer's page has a full **statement**: every khata bill and payment with the running balance. Use **WhatsApp reminder** to send them what they owe. **Add amount owed** records something they owe that isn't a bill. The Khata list shows **To collect**, the total all customers owe, and flags anyone **over limit**.
+
+> A mistake? The owner can delete a wrong payment or entry from the statement. Cancelling a khata bill takes it off the customer's khata too.
+`;
+
+const closeDay = `
+## Close day
+
+At the end of each day, open **Billing → Close day**.
+
+1. Check the day's sales by payment type and the top items.
+2. The app shows **Cash that should be in the drawer**: cash sales, plus khata payments taken in cash, minus expenses paid in cash.
+3. Count the cash and enter it in **Cash counted in the drawer**. Any difference is shown as short or extra.
+4. Tap **Close day**. You can correct it later with **Update day close**.
+
+Each outlet closes its own day.
+
+## Expenses
+
+Staff record money spent from the counter (milk, gas, cleaning) in **Billing → Expenses**. Owners see and add expenses in **Accounts**. Expenses need the **Accounts** add-on.
+
+## Reports and downloads
+
+**Billing → Reports** (Accounts add-on) shows any period:
+
+- Sales **day by day**, **best sellers**, and **payments** by type
+- **Expenses** by type, and **khata payments received**
+- **By branch** for shops with more than one outlet
+
+Download any report as **Excel (.xlsx)** or **PDF** to share with your accountant. **Accounts** shows profit & loss: sales minus expenses and stock purchases.
+`;
+
+const outletsAndStaff = `
+A shop can have more than one **outlet** (branch): for example a **central kitchen** and the counters it supplies. Each outlet has its own bills, stock, cash and day close. The menu and the stock categories are shared.
+
+## How many outlets
+
+The Dukaan Express team sets how many outlets each shop can have (the **More outlets** add-on; the Free plan includes 1). The owner adds them in **Branches** until the limit is reached. **Free plan · Add-ons** shows how many are used.
+
+To work at another outlet, the owner switches outlet at the top of the menu.
+
+## Staff logins
+
+In **Billing → Staff logins** the owner adds a login for each person. Each login works at **one outlet** and sees only what the owner allows:
+
+| Access | For | Can do |
+|---|---|---|
+| **Billing only** | Counter staff | See the menu and bill, today's bills, khata, close day. No inventory, no menu changes |
+| **Inventory & transfers** | A central kitchen or store | Add stock, record use and wastage, count stock, send stock to outlets. No billing |
+| **Billing + inventory** | A small outlet run by one person | Both |
+
+Staff sign in at the same **Staff login** with their email and password, and land on the right screen. The owner can change a login's outlet or access at any time from the same list, reset its password, or switch it off.
+
+> Inventory access needs the **Inventory** add-on.
+
+## Example: a central kitchen and one outlet
+
+1. In **Branches**, name the first outlet **Central kitchen** and add **Banjara Hills**.
+2. In **Staff logins**, add **Kitchen** at Central kitchen with **Inventory & transfers**, and **Counter** at Banjara Hills with **Billing only**.
+3. The kitchen adds what it cooks as **menu items** with a selling price, for example *Chicken bucket, ₹499*.
+4. It sends 100 buckets to Banjara Hills as **Menu items**. They show on the Banjara Hills menu straight away with **100 left**.
+5. The counter bills them; each bill takes them off the outlet's stock.
+
+See [Inventory and transfers](kb:inventory-and-transfers) for the details.
+`;
+
+const inventory = `
+**Inventory** (paid add-on) keeps stock for each outlet, organised in categories.
+
+## Two kinds of items
+
+| Type | Use it for | Selling price |
+|---|---|---|
+| **Raw material** | Ingredients and supplies: rice, oil, chicken, packing | Not needed |
+| **Menu item** | Ready-to-sell items made in the kitchen: buckets, biryani packs, sweets | Needed. It shows on an outlet's menu with the quantity left |
+
+Kiranas that bill from their product list give items a selling price to bill them.
+
+## Add and update stock
+
+1. Add a **category** (for example *Kitchen* or *Ready food*), then **+ Item**: name, unit, quantity now, and the cost (optional).
+2. **Add** records stock coming in (a purchase, or what the kitchen made today). A paid purchase also goes into Expenses if you have Accounts.
+3. **Use** records what was used. **Wasted / damaged** and **Count stock** are under **⋮**.
+4. **History** shows every change with who made it.
+
+Set **Alert when below** to see items running low.
+
+## Send stock to another outlet
+
+Open **Transfers** and tap **Send stock**. Pick the outlet and choose how to send:
+
+- **Raw materials**: they leave this outlet now and show as **on the way**. The other outlet opens **Transfers → Receive**, checks what arrived and enters anything short or damaged.
+- **Menu items**: ready to sell. They are added to the other outlet's stock **at once** and show on its menu with the quantity sent. You can set the price per item; it starts at the item's selling price.
+
+A transfer that hasn't been received yet can be **cancelled**; the stock goes back.
+
+## Who can do what
+
+- **Owner**: everything, at every outlet (switch outlet in the menu).
+- **Inventory & transfers** logins (central kitchen): add items and stock, use, count, send and cancel transfers at their outlet.
+- **Billing only** logins: only receive transfers sent to their outlet.
+- Deleting items and categories is for the owner.
+`;
+
+const printer = `
+Dukaan Partner prints bills on **Bluetooth thermal printers** (58 mm and 80 mm).
+
+## Connect the printer
+
+1. Switch the printer on. On the phone, open **Settings → Bluetooth** and pair the printer (the PIN is usually 0000 or 1234).
+2. In Dukaan Partner, open **Billing → Printer & settings** and choose the printer from the list.
+3. Pick the **paper width** and tap **Print a test page**. You should see *Printer test* come out.
+
+Turn on **Print automatically after each bill** to print without tapping.
+
+## On the bill
+
+- **Shop logo** at the top (owner uploads it here)
+- A thank-you line at the bottom, such as *Thank you! Visit again.*
+- **Token number** on each bill, restarting every day (good for counters with a pickup call)
+- A **UPI ID** to show a pay-by-QR on the checkout screen
+
+> Printer not in the list? Pair it in the phone's Bluetooth settings first, and allow Dukaan Partner to use nearby devices.
+`;
+
+export const KB_ARTICLES: KbArticle[] = [
+  { slug: "start-billing-free", title: "Start billing free", summary: "Sign up your shop yourself, the Free plan, and paid add-ons.", group: "Getting started", for: ["owner", "dealer"], minutes: 2, body: startBillingFree },
+  { slug: "counter-billing", title: "Counter billing", summary: "Make bills, UPI QR, weights, hold bills, offline billing and receipts.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 4, body: counterBilling },
+  { slug: "khata", title: "Khata (customer credit)", summary: "Customers who buy now and pay later: bills, payments, statements, reminders.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 3, body: khata },
+  { slug: "close-day-and-reports", title: "Close day and reports", summary: "Count the cash, record expenses, and download reports as Excel or PDF.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: closeDay },
+  { slug: "printer", title: "Bluetooth bill printer", summary: "Pair the printer, test it, and set the logo, tokens and UPI QR.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: printer },
+  { slug: "outlets-and-staff", title: "Outlets, staff logins and a central kitchen", summary: "More than one outlet, and logins for billing only, inventory, or both.", group: "Outlets and stock", for: ["owner", "dealer"], minutes: 3, body: outletsAndStaff },
+  { slug: "inventory-and-transfers", title: "Inventory and transfers", summary: "Raw materials and menu items, stock in and out, sending stock to outlets.", group: "Outlets and stock", for: ["owner", "staff", "dealer"], minutes: 4, body: inventory },
+  {
+    slug: "partner-manual",
+    title: "Dukaan Partner user manual",
+    summary: "Onboarding shops and riders, step by step, with screenshots.",
+    group: "Manuals",
+    for: ["owner", "dealer"],
+    minutes: 15,
+    body: PARTNER_MANUAL,
+    download: { href: "/kb/Dukaan-Partner-User-Manual.docx", label: "Download (Word)" },
+  },
+];
+
+export const KB_GROUPS = ["Getting started", "Billing", "Outlets and stock", "Manuals"];
+
+export const articlesFor = (who: KbAudience) => KB_ARTICLES.filter((a) => a.for.includes(who));

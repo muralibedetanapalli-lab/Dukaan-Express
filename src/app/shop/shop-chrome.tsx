@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowLeftRight, Boxes, Calculator, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, Warehouse } from "lucide-react";
+import { ArrowLeftRight, BookOpen, Boxes, Calculator, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -36,12 +36,14 @@ const ITEMS = {
   // Invoices from Dukaan Express (Veloft) to the shop, read from Veloft One.
   invoices: { href: "/shop/invoices", label: "Invoices", icon: FileText },
   settings: { href: "/shop/settings", label: "Settings", icon: Settings },
+  // Manuals and how-to guides.
+  help: { href: "/shop/help", label: "Knowledge base", icon: BookOpen },
 };
 /** What the shop panel shows depends on how the shop uses Dukaan: online orders, counter billing or both. */
 const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
-  ONLINE: [ITEMS.home, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings, ITEMS.invoices, ITEMS.settings],
-  BILLING: [ITEMS.billing, ITEMS.stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings],
-  BOTH: [ITEMS.home, ITEMS.orders, ITEMS.billing, ITEMS.inventory, ITEMS.accounts, ITEMS.bulk, ITEMS.earnings, ITEMS.invoices, ITEMS.settings],
+  ONLINE: [ITEMS.home, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings, ITEMS.invoices, ITEMS.settings, ITEMS.help],
+  BILLING: [ITEMS.billing, ITEMS.stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings, ITEMS.help],
+  BOTH: [ITEMS.home, ITEMS.orders, ITEMS.billing, ITEMS.inventory, ITEMS.accounts, ITEMS.bulk, ITEMS.earnings, ITEMS.invoices, ITEMS.settings, ITEMS.help],
 };
 const MOBILE_SLOTS = 6;
 
@@ -69,18 +71,19 @@ function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch
     return [
       ...(staff.bill ? [{ title: stock ? "Billing" : undefined, items: billing(false, multiBranch && plan.inventory && !stock) }] : []),
       ...(stock ? [{ title: staff.bill ? "Inventory" : undefined, items: staffStock(multiBranch) }] : []),
+      { title: "Help", items: [ITEMS.help] },
     ];
   }
   const online = [{ ...ITEMS.home, exact: true }, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings];
-  if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.invoices, ITEMS.settings] }];
+  if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.invoices, ITEMS.settings, ITEMS.help] }];
   if (mode === "BILLING") {
     const stock = multiBranch ? [{ ...ITEMS.stock, exact: true }, ITEMS.transfers] : [ITEMS.stock];
-    return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [...stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings] }];
+    return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [...stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings, ITEMS.help] }];
   }
   return [
     { title: "Online", items: online },
     { title: "Billing", items: billing(true) },
-    { title: "Shop", items: [ITEMS.accounts, ITEMS.invoices, ITEMS.settings] },
+    { title: "Shop", items: [ITEMS.accounts, ITEMS.invoices, ITEMS.settings, ITEMS.help] },
   ];
 }
 
@@ -336,6 +339,13 @@ export function ShopChrome({
                 </span>
                 <Switch checked={accepting} onCheckedChange={toggle} aria-label="Accepting orders" />
               </label>
+            )}
+            {cashier && (
+              <Button asChild variant="ghost" size="icon" className="md:hidden" aria-label="Knowledge base">
+                <Link href="/shop/help">
+                  <BookOpen className="size-4" />
+                </Link>
+              </Button>
             )}
             {cashier ? (
               <Button variant="ghost" size="sm" onClick={logout} className="md:hidden">
