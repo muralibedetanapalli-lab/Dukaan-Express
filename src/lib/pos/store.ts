@@ -79,3 +79,8 @@ export const istToday = () =>
 
 export const newClientId = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+/** Bills put on hold at the counter (cart saved to serve the next customer). Per shop and branch, on this device only. */
+export type HeldBill<L = unknown> = { id: string; heldAt: string; lines: L[]; discount: string; label: string };
+export const loadHeld = <L>(key: string) => read<HeldBill<L>[]>(k(key, "held"), []);
+export const saveHeld = <L>(key: string, held: HeldBill<L>[]) => write(k(key, "held"), held.slice(0, 20));

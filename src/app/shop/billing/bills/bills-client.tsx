@@ -14,7 +14,7 @@ import { Pill } from "@/components/shared/status-badge";
 import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
-import { printReceiptInBrowser, receiptEscPos, receiptLines, toBase64, type ReceiptShop } from "@/lib/pos/receipt";
+import { logoEscPos, printReceiptInBrowser, receiptEscPos, receiptLines, toBase64, type ReceiptShop } from "@/lib/pos/receipt";
 import { canUseBluetooth, loadPrinter, printBytes } from "@/lib/pos/printer";
 import { loadQueue } from "@/lib/pos/store";
 
@@ -49,7 +49,7 @@ export function BillsClient({
   date: string;
   today: string;
   owner: boolean;
-  shop: ReceiptShop & { id: string };
+  shop: ReceiptShop & { id: string; logoUrl?: string | null };
   bills: B[];
 }) {
   const router = useRouter();
@@ -70,12 +70,12 @@ export function BillsClient({
     const lines = receiptLines(shop, { ...b, localRef: b.clientId.slice(0, 8) }, p.width === 80 ? 48 : 32);
     if (canUseBluetooth() && p.address) {
       try {
-        await printBytes(p.address, toBase64(receiptEscPos(lines)));
+        await printBytes(p.address, toBase64(receiptEscPos(lines, await logoEscPos(shop.logoUrl, p.width))));
         toast.success("Printed");
       } catch (e) {
         toast.error(`Printer: ${errorMessage(e)}`);
       }
-    } else printReceiptInBrowser(lines, p.width);
+    } else printReceiptInBrowser(lines, p.width, shop.logoUrl);
   }
 
   async function doVoid() {

@@ -78,9 +78,11 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
   L.push({ text: rule });
   L.push({ text: pair("Item", "Amount", width), bold: true });
   for (const i of b.items) {
-    const name = ascii(i.variant ? `${i.name} (${i.variant})` : i.name);
+    // Inventory items carry their unit as "per kg" / "per pcs": print "0.75 kg x 40.00" rather than "Tomato (per kg)".
+    const per = i.variant?.match(/^per (\S+)$/)?.[1];
+    const name = ascii(i.variant && !per ? `${i.name} (${i.variant})` : i.name);
     for (const l of wrap(name, width)) L.push({ text: l });
-    L.push({ text: pair(`  ${qty(i.quantity)} x ${rs(i.unitPrice)}`, rs(Math.round(i.quantity * i.unitPrice)), width) });
+    L.push({ text: pair(`  ${qty(i.quantity)}${per ? ` ${ascii(per)}` : ""} x ${rs(i.unitPrice)}`, rs(Math.round(i.quantity * i.unitPrice)), width) });
   }
   L.push({ text: rule });
   if (b.discount) {
@@ -100,9 +102,14 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
   return L;
 }
 
-/** ESC/POS bytes for a thermal printer. */
-export function receiptEscPos(lines: Line[]) {
+/** ESC/POS bytes for a thermal printer. `logo` (from logoEscPos) is printed centred above the text. */
+export function receiptEscPos(lines: Line[], logo?: Uint8Array | null) {
   const out: number[] = [0x1b, 0x40]; // initialise
+  if (logo?.length) {
+    out.push(0x1b, 0x61, 1);
+    for (const b of logo) out.push(b);
+    out.push(0x0a);
+  }
   const enc = (s: string) => {
     for (const ch of s) out.push(ch.charCodeAt(0) & 0x7f);
   };
@@ -132,11 +139,13 @@ export function receiptText(lines: Line[]) {
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 /** Print in the browser (desktop / no Bluetooth printer), sized for a receipt roll. */
-export function printReceiptInBrowser(lines: Line[], widthMm = 58) {
+export function printReceiptInBrowser(lines: Line[], widthMm = 58, logoUrl?: string | null) {
+  const logo = logoUrl && /^(https:\/\/|\/)/.test(logoUrl) ? `<p class="c"><img src="${escapeHtml(logoUrl)}" alt=""></p>` : "";
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Bill</title><style>
 @page{size:${widthMm}mm auto;margin:2mm}body{margin:0;font:12px/1.35 ui-monospace,Consolas,monospace;width:${widthMm - 4}mm;color:#000}
 p{margin:0;white-space:pre-wrap}.c{text-align:center}.r{text-align:right}.b{font-weight:700}.g{font-size:16px}
-</style></head><body>${lines
+img{max-width:60%;max-height:22mm;object-fit:contain;filter:grayscale(1);margin-bottom:1mm}
+</style></head><body>${logo}${lines
     .map(
       (l) =>
         `<p class="${[l.align === "center" ? "c" : l.align === "right" ? "r" : "", l.bold ? "b" : "", l.big ? "g" : ""].join(" ")}">${escapeHtml(l.text) || "&nbsp;"}</p>`,
@@ -149,9 +158,88 @@ p{margin:0;white-space:pre-wrap}.c{text-align:center}.r{text-align:right}.b{font
   doc.open();
   doc.write(html);
   doc.close();
-  setTimeout(() => {
+  // Wait for the logo (if any) so it makes it onto the paper; don't wait forever.
+  const img = doc.querySelector("img");
+  let printed = false;
+  const go = () => {
+    if (printed) return;
+    printed = true;
     frame.contentWindow?.focus();
     frame.contentWindow?.print();
     setTimeout(() => frame.remove(), 2000);
-  }, 150);
+  };
+  if (img && !img.complete) {
+    img.onload = img.onerror = () => setTimeout(go, 50);
+    setTimeout(go, 2500);
+  } else setTimeout(go, 150);
+}
+
+// ───────────────────────── Logo for thermal printers ─────────────────────────
+
+const LOGO_KEY = "dx_logo_raster";
+
+/**
+ * The shop logo as an ESC/POS raster image (GS v 0), black and white, at most `maxDots` wide
+ * (58 mm paper ≈ 384 dots, 80 mm ≈ 576). Kept on the device so bills still print it offline.
+ * Returns null when there's no logo or it can't be loaded; the bill then prints without it.
+ */
+export async function logoEscPos(url: string | null | undefined, paperMm: 58 | 80): Promise<Uint8Array | null> {
+  if (!url || typeof document === "undefined") return null;
+  const maxW = paperMm === 80 ? 320 : 240;
+  const maxH = 120;
+  const cacheKey = `${url}|${maxW}`;
+  try {
+    const cached = JSON.parse(localStorage.getItem(LOGO_KEY) ?? "null") as { key: string; b64: string } | null;
+    if (cached?.key === cacheKey) return Uint8Array.from(atob(cached.b64), (c) => c.charCodeAt(0));
+  } catch {
+    /* ignore */
+  }
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const i = new Image();
+    i.crossOrigin = "anonymous";
+    i.onload = () => resolve(i);
+    i.onerror = () => resolve(null);
+    i.src = url;
+    setTimeout(() => resolve(null), 8000);
+  });
+  if (!img || !img.naturalWidth) return null;
+  const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight, 1);
+  const w = Math.max(8, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, w, h);
+  g.drawImage(img, 0, 0, w, h);
+  let px: Uint8ClampedArray;
+  try {
+    px = g.getImageData(0, 0, w, h).data;
+  } catch {
+    return null; // the image host didn't allow reading the pixels
+  }
+  const bytes = rasterBytes(px, w, h);
+  try {
+    localStorage.setItem(LOGO_KEY, JSON.stringify({ key: cacheKey, b64: toBase64(bytes) }));
+  } catch {
+    /* full */
+  }
+  return bytes;
+}
+
+/** GS v 0 raster from RGBA pixels: dark pixels print black. */
+export function rasterBytes(px: Uint8ClampedArray | number[], w: number, h: number) {
+  const rowBytes = Math.ceil(w / 8);
+  const out = new Uint8Array(8 + rowBytes * h);
+  out.set([0x1d, 0x76, 0x30, 0x00, rowBytes & 0xff, rowBytes >> 8, h & 0xff, h >> 8]);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      if (lum < 140) out[8 + y * rowBytes + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  return out;
 }

@@ -294,6 +294,8 @@ model Shop {
   billSeq             Int            @default(0) // last bill number issued
   tokensEnabled       Boolean        @default(true) // print a daily token number on each bill
   receiptFooter       String?
+  /// UPI ID shown as a QR at checkout so counter customers can pay the exact bill amount (e.g. shopname@okaxis).
+  billUpiId           String?
   /// Billing-only shops with more than one branch: the first branch's name (rows with no branchId belong to it).
   mainBranchName      String         @default("Main branch")
   transferSeq         Int            @default(0) // last stock transfer number issued

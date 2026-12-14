@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CloudOff, CloudUpload, Loader2, Minus, Plus, Printer, ReceiptText, ScanLine, Search, Share2, ShoppingCart, Trash2, Wifi } from "lucide-react";
+import { CloudOff, CloudUpload, Loader2, Minus, Pause, Pencil, Play, Plus, Printer, ReceiptText, ScanLine, Scale, Search, Share2, ShoppingCart, Trash2, Wifi, X } from "lucide-react";
+import QRCode from "qrcode";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -12,11 +13,13 @@ import { api, ApiError, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import type { BillingContext } from "@/server/services/billing";
-import { printReceiptInBrowser, receiptEscPos, receiptLines, receiptText, toBase64, type ReceiptBill } from "@/lib/pos/receipt";
+import { logoEscPos, printReceiptInBrowser, receiptEscPos, receiptLines, receiptText, toBase64, type ReceiptBill } from "@/lib/pos/receipt";
+import { upiPayLink } from "@/lib/pos/upi";
 import { canUseBluetooth, loadPrinter, printBytes } from "@/lib/pos/printer";
 import {
   istToday,
   loadContext,
+  loadHeld,
   loadQueue,
   markRecentSynced,
   newClientId,
@@ -24,7 +27,9 @@ import {
   pushRecent,
   rememberShop,
   saveContext,
+  saveHeld,
   saveQueue,
+  type HeldBill,
   type QueuedBill,
 } from "@/lib/pos/store";
 
@@ -40,7 +45,10 @@ type Line = {
   quantity: number;
   trackStock: boolean;
   stock: number;
+  /** Sold loose: quantity is a weight/volume in this unit, entered in the weigh dialog. */
+  measure?: Measure | null;
 };
+type Measure = "kg" | "g" | "l" | "ml";
 type Pay = "CASH" | "UPI" | "CARD" | "OTHER";
 
 const PAY: { key: Pay; label: string }[] = [
@@ -50,6 +58,7 @@ const PAY: { key: Pay; label: string }[] = [
   { key: "OTHER", label: "Other" },
 ];
 const rupeesToPaise = (s: string) => Math.round((Number(s) || 0) * 100);
+const fmtQty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
 
 /** Counter billing. Works offline once opened: bills are saved on the device and sent when the internet is back. */
 export function Pos({ initial }: { initial: BillingContext }) {
@@ -69,6 +78,9 @@ export function Pos({ initial }: { initial: BillingContext }) {
   const [discount, setDiscount] = useState("");
   const [receipt, setReceipt] = useState<ReceiptBill | null>(null);
   const [custom, setCustom] = useState(false);
+  /** Loose item being weighed (new line, or an existing line being changed). */
+  const [weigh, setWeigh] = useState<{ item: Item; key: string | null; quantity: number } | null>(null);
+  const [held, setHeld] = useState<HeldBill<Line>[]>([]);
   // Fresh dialog fields each time one opens.
   const [dialogKey, setDialogKey] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -156,6 +168,16 @@ export function Pos({ initial }: { initial: BillingContext }) {
     };
   }, [sync]);
 
+  // Bills on hold stay on this device (per branch) until resumed.
+  useEffect(() => {
+    setHeld(loadHeld<Line>(tokenKey));
+  }, [tokenKey]);
+
+  // Keep the logo ready for the Bluetooth printer, so bills print it even offline.
+  useEffect(() => {
+    if (ctx.shop.logoUrl && canUseBluetooth()) void logoEscPos(ctx.shop.logoUrl, loadPrinter().width);
+  }, [ctx.shop.logoUrl]);
+
   // If the page itself was served from the offline cache, the newest saved catalogue may be fresher.
   useEffect(() => {
     const saved = loadContext<BillingContext>(shopId);
@@ -171,9 +193,15 @@ export function Pos({ initial }: { initial: BillingContext }) {
   }, [ctx.catalog, q, cat]);
 
   const subtotal = lines.reduce((s, l) => s + Math.round(l.unitPrice * l.quantity), 0);
-  const count = lines.reduce((s, l) => s + l.quantity, 0);
+  // A weighed line counts as one item (0.75 kg of tomatoes is not "0.75 items").
+  const count = lines.reduce((s, l) => s + (l.measure ? 1 : l.quantity), 0);
 
   function add(i: Item) {
+    if (i.measure) {
+      const found = lines.find((l) => l.inventoryId === i.id);
+      setWeigh({ item: i, key: found?.key ?? null, quantity: found?.quantity ?? 0 });
+      return;
+    }
     setLines((ls) => {
       const found = ls.find((l) => l.inventoryId === i.id);
       if (found) return ls.map((l) => (l === found ? { ...l, quantity: Math.round((l.quantity + 1) * 1000) / 1000 } : l));
@@ -192,6 +220,56 @@ export function Pos({ initial }: { initial: BillingContext }) {
         },
       ];
     });
+  }
+  function setWeighed(i: Item, key: string | null, quantity: number) {
+    setLines((ls) => {
+      if (key) return quantity > 0 ? ls.map((l) => (l.key === key ? { ...l, quantity } : l)) : ls.filter((l) => l.key !== key);
+      if (quantity <= 0) return ls;
+      return [
+        ...ls,
+        { key: i.id, inventoryId: i.id, source: i.source, name: i.name, variant: i.unit, unitPrice: i.price, quantity, trackStock: i.trackStock, stock: i.stock, measure: i.measure },
+      ];
+    });
+  }
+  function editLoose(l: Line) {
+    const item = ctx.catalog.find((i) => i.id === l.inventoryId);
+    if (item) setWeigh({ item, key: l.key, quantity: l.quantity });
+  }
+
+  // ── Hold: park this customer's bill and serve the next one. ──
+  function holdCurrent(list = held) {
+    if (!lines.length) return list;
+    const total = lines.reduce((s, l) => s + Math.round(l.unitPrice * l.quantity), 0) - rupeesToPaise(discount);
+    const time = new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+    const h: HeldBill<Line> = {
+      id: newClientId(),
+      heldAt: new Date().toISOString(),
+      lines,
+      discount,
+      label: `${time} · ${lines.length} item${lines.length === 1 ? "" : "s"} · ${formatINR(Math.max(0, total))}`,
+    };
+    const next = [...list, h];
+    setHeld(next);
+    saveHeld(tokenKey, next);
+    setLines([]);
+    setDiscount("");
+    setCartOpen(false);
+    return next;
+  }
+  function resume(id: string) {
+    const h = held.find((x) => x.id === id);
+    if (!h) return;
+    // The bill on screen goes on hold in its place.
+    const rest = holdCurrent(held.filter((x) => x.id !== id));
+    setHeld(rest);
+    saveHeld(tokenKey, rest);
+    setLines(h.lines);
+    setDiscount(h.discount);
+  }
+  function dropHeld(id: string) {
+    const rest = held.filter((x) => x.id !== id);
+    setHeld(rest);
+    saveHeld(tokenKey, rest);
   }
   const setQty = (key: string, quantity: number) =>
     setLines((ls) =>
@@ -280,7 +358,8 @@ export function Pos({ initial }: { initial: BillingContext }) {
     const body = receiptLines(shopR, { ...r, localRef: r.localRef.slice(0, 8).toUpperCase() }, width);
     if (canUseBluetooth() && printer.address) {
       try {
-        await printBytes(printer.address, toBase64(receiptEscPos(body)));
+        const logo = await logoEscPos(ctx.shop.logoUrl, printer.width);
+        await printBytes(printer.address, toBase64(receiptEscPos(body, logo)));
         toast.success("Printed");
       } catch (e) {
         toast.error(`Printer: ${errorMessage(e)}. Check it's on and paired.`);
@@ -288,7 +367,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
       return;
     }
     if (canUseBluetooth() && !printer.address) toast.message("Choose your Bluetooth printer in Printer & settings. Opening the phone's print screen instead.");
-    printReceiptInBrowser(body, printer.width);
+    printReceiptInBrowser(body, printer.width, ctx.shop.logoUrl);
   }
 
   function share(r: ReceiptBill) {
@@ -313,6 +392,8 @@ export function Pos({ initial }: { initial: BillingContext }) {
       onClear={() => (setLines([]), setDiscount(""))}
       onCharge={() => (setDialogKey((k) => k + 1), setCharge(true))}
       onCustom={() => (setDialogKey((k) => k + 1), setCustom(true))}
+      onHold={() => void holdCurrent()}
+      onEditLoose={editLoose}
     />
   );
 
@@ -347,6 +428,28 @@ export function Pos({ initial }: { initial: BillingContext }) {
           </span>
         )}
       </div>
+      {held.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 p-2 text-xs dark:border-amber-800 dark:bg-amber-950/40">
+          <span className="flex items-center gap-1 px-1 font-semibold text-amber-900 dark:text-amber-200">
+            <Pause className="size-3.5" /> On hold
+          </span>
+          {held.map((h) => (
+            <span key={h.id} className="flex items-center overflow-hidden rounded-full border bg-card">
+              <button type="button" onClick={() => resume(h.id)} className="flex items-center gap-1 py-1 pr-1 pl-2.5 font-semibold hover:bg-muted" title="Resume this bill">
+                <Play className="size-3" /> {h.label}
+              </button>
+              <button
+                type="button"
+                onClick={() => confirm("Remove this bill on hold?") && dropHeld(h.id)}
+                className="px-2 py-1 text-muted-foreground hover:bg-muted hover:text-red-600"
+                aria-label="Remove bill on hold"
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
           <div className="flex items-center gap-2">
             <h1 className="hidden text-2xl font-bold md:block">New bill</h1>
             {ctx.branch?.multi && <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">{ctx.branch.name}</span>}
@@ -428,7 +531,10 @@ export function Pos({ initial }: { initial: BillingContext }) {
                         n > 0 && "border-primary bg-primary/5 ring-1 ring-primary",
                       )}
                     >
-                      <span className="line-clamp-2 pr-6 text-sm leading-tight font-semibold md:text-base">{i.name}</span>
+                      <span className="line-clamp-2 pr-6 text-sm leading-tight font-semibold md:text-base">
+                        {i.measure && <Scale className="mr-1 inline size-3.5 text-amber-600" aria-label="Sold by weight" />}
+                        {i.name}
+                      </span>
                       {!menu && (
                         <span className={cn("mt-1 text-xs", out ? "text-red-600" : "text-muted-foreground")}>
                           {i.variant ?? i.unit}
@@ -437,8 +543,8 @@ export function Pos({ initial }: { initial: BillingContext }) {
                       )}
                       <span className="mt-1 text-sm font-bold text-primary md:text-base">{formatINR(i.price)}</span>
                       {n > 0 && (
-                        <span className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
-                          {n}
+                        <span className="absolute top-1.5 right-1.5 grid h-6 min-w-6 place-items-center rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground">
+                          {fmtQty(n)}
                         </span>
                       )}
                     </button>
@@ -465,14 +571,17 @@ export function Pos({ initial }: { initial: BillingContext }) {
                       <span className="size-10 shrink-0 rounded-lg bg-muted" />
                     )}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{i.name}</span>
+                      <span className="block truncate text-sm font-medium">
+                        {i.measure && <Scale className="mr-1 inline size-3.5 text-amber-600" aria-label="Sold by weight" />}
+                        {i.name}
+                      </span>
                       <span className={cn("text-xs", out ? "text-red-600" : "text-muted-foreground")}>
                         {i.variant ?? i.unit}
                         {i.trackStock ? ` · ${out ? "out of stock" : `${i.stock} in stock`}` : ""}
                       </span>
                     </span>
                     <span className="text-sm font-bold tabular-nums">{formatINR(i.price)}</span>
-                    {n > 0 && <span className="grid size-6 place-items-center rounded-full bg-primary text-xs font-bold text-primary-foreground">{n}</span>}
+                    {n > 0 && <span className="grid h-6 min-w-6 place-items-center rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground">{fmtQty(n)}</span>}
                   </button>
                 );
               })}
@@ -516,7 +625,27 @@ export function Pos({ initial }: { initial: BillingContext }) {
         </DialogContent>
       </Dialog>
 
-      <ChargeDialog key={`c${dialogKey}`} open={charge} onOpenChange={setCharge} subtotal={subtotal} initialDiscount={discount} onComplete={complete} />
+      <ChargeDialog
+        key={`c${dialogKey}`}
+        open={charge}
+        onOpenChange={setCharge}
+        subtotal={subtotal}
+        initialDiscount={discount}
+        onComplete={complete}
+        upiId={ctx.shop.upiId ?? null}
+        payee={ctx.shop.name}
+        isOwner={ctx.cashier.isOwner}
+      />
+      {weigh && (
+        <WeighDialog
+          key={`${weigh.item.id}${weigh.key ?? ""}`}
+          item={weigh.item}
+          initial={weigh.quantity}
+          editing={!!weigh.key}
+          onClose={() => setWeigh(null)}
+          onSave={(q) => (setWeighed(weigh.item, weigh.key, q), setWeigh(null))}
+        />
+      )}
       <CustomItemDialog
         key={`i${dialogKey}`}
         open={custom}
@@ -540,6 +669,8 @@ function CartPanel(p: {
   onClear: () => void;
   onCharge: () => void;
   onCustom: () => void;
+  onHold: () => void;
+  onEditLoose: (l: Line) => void;
 }) {
   const total = p.subtotal - Math.min(rupeesToPaise(p.discount), p.subtotal);
   return (
@@ -552,6 +683,11 @@ function CartPanel(p: {
           <Button size="sm" variant="ghost" onClick={p.onCustom}>
             <Plus className="size-4" /> Custom item
           </Button>
+          {p.lines.length > 0 && (
+            <Button size="sm" variant="ghost" onClick={p.onHold} title="Put this bill on hold and serve the next customer">
+              <Pause className="size-4" /> Hold
+            </Button>
+          )}
           {p.lines.length > 0 && (
             <Button size="sm" variant="ghost" onClick={p.onClear} aria-label="Clear bill">
               <Trash2 className="size-4" />
@@ -572,6 +708,12 @@ function CartPanel(p: {
                   {l.variant ? ` · ${l.variant}` : ""}
                 </span>
               </span>
+              {l.measure ? (
+                <Button size="sm" variant="outline" className="h-7 gap-1 px-2 tabular-nums" onClick={() => p.onEditLoose(l)} aria-label={`Change weight of ${l.name}`}>
+                  <Scale className="size-3.5 text-amber-600" /> {fmtQty(l.quantity)} {l.measure}
+                  <Pencil className="size-3 text-muted-foreground" />
+                </Button>
+              ) : (
               <div className="flex items-center gap-1">
                 <Button size="icon" variant="outline" className="size-7" onClick={() => p.onQty(l.key, l.quantity - 1)} aria-label={`Less ${l.name}`}>
                   <Minus className="size-3.5" />
@@ -590,6 +732,7 @@ function CartPanel(p: {
                   <Plus className="size-3.5" />
                 </Button>
               </div>
+              )}
               <span className="w-20 text-right text-sm font-semibold tabular-nums">{formatINR(Math.round(l.unitPrice * l.quantity))}</span>
             </li>
           ))}
@@ -636,12 +779,18 @@ function ChargeDialog({
   subtotal,
   initialDiscount,
   onComplete,
+  upiId,
+  payee,
+  isOwner,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   subtotal: number;
   initialDiscount: string;
   onComplete: (p: { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string }) => void;
+  upiId: string | null;
+  payee: string;
+  isOwner: boolean;
 }) {
   const [mode, setMode] = useState<Pay>("CASH");
   const [discount, setDiscount] = useState(initialDiscount);
@@ -708,6 +857,16 @@ function ChargeDialog({
             )}
           </div>
         )}
+        {mode === "UPI" &&
+          (upiId ? (
+            total > 0 && <UpiQr upiId={upiId} payee={payee} amount={total} />
+          ) : (
+            <p className="rounded-lg bg-muted p-3 text-xs text-muted-foreground">
+              {isOwner
+                ? "Add your shop's UPI ID in Printer & settings to show a QR here that customers scan to pay this exact amount."
+                : "The shop owner can add a UPI ID in Printer & settings to show a pay-by-QR here."}
+            </p>
+          ))}
         <div className="grid grid-cols-2 gap-2">
           <div className="space-y-1">
             <Label htmlFor="disc" className="text-xs">
@@ -887,7 +1046,8 @@ function ReceiptDialog({
               {receipt.items.map((i, n) => (
                 <p key={n} className="flex justify-between gap-2">
                   <span className="truncate">
-                    {i.quantity} × {i.name}
+                    {fmtQty(i.quantity)}
+                    {i.variant?.startsWith("per ") ? ` ${i.variant.slice(4)}` : " ×"} {i.name}
                   </span>
                   <span className="tabular-nums">{formatINR(Math.round(i.quantity * i.unitPrice))}</span>
                 </p>
@@ -922,6 +1082,139 @@ function ReceiptDialog({
             </Button>
           </>
         )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** QR for the exact amount: the customer scans it with any UPI app. Works offline (drawn on the device). */
+function UpiQr({ upiId, payee, amount }: { upiId: string; payee: string; amount: number }) {
+  const [svg, setSvg] = useState<string | null>(null);
+  const link = upiPayLink({ upiId, payee, amountPaise: amount });
+  useEffect(() => {
+    let live = true;
+    QRCode.toString(link, { type: "svg", margin: 1, errorCorrectionLevel: "M" })
+      .then((s) => live && setSvg(s))
+      .catch(() => live && setSvg(null));
+    return () => {
+      live = false;
+    };
+  }, [link]);
+  return (
+    <div className="flex flex-col items-center gap-2 rounded-xl border bg-white p-3 text-center text-slate-900">
+      <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Scan with any UPI app</p>
+      {svg ? (
+        <div className="size-52 [&>svg]:size-full" role="img" aria-label={`UPI QR to pay ${formatINR(amount)}`} dangerouslySetInnerHTML={{ __html: svg }} />
+      ) : (
+        <div className="grid size-52 place-items-center">
+          <Loader2 className="size-6 animate-spin text-slate-400" />
+        </div>
+      )}
+      <p className="text-2xl font-black tabular-nums">{formatINR(amount)}</p>
+      <p className="text-xs text-slate-500">
+        To <b>{payee}</b> · {upiId}
+      </p>
+      <p className="rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">Check the money has arrived in your UPI app before completing the bill.</p>
+    </div>
+  );
+}
+
+const QUICK_WEIGHTS: Record<Measure, number[]> = { kg: [0.25, 0.5, 1, 2], g: [100, 250, 500, 1000], l: [0.5, 1, 2, 5], ml: [100, 250, 500, 1000] };
+
+/** How much of a loose item: by weight/volume, or "₹50 worth" (works out the quantity). */
+function WeighDialog({
+  item,
+  initial,
+  editing,
+  onClose,
+  onSave,
+}: {
+  item: Item;
+  initial: number;
+  editing: boolean;
+  onClose: () => void;
+  onSave: (quantity: number) => void;
+}) {
+  const unit = item.measure as Measure;
+  const whole = unit === "g" || unit === "ml";
+  const [qty, setQty] = useState(initial > 0 ? fmtQty(initial) : "");
+  const [amount, setAmount] = useState("");
+  const round = (q: number) => (whole ? Math.round(q) : Math.round(q * 1000) / 1000);
+  const quantity = round(Number(qty) || 0);
+  const line = Math.round(item.price * quantity);
+  const over = item.trackStock && quantity > item.stock;
+
+  function byAmount(v: string) {
+    setAmount(v);
+    const paise = rupeesToPaise(v);
+    // Round down, so "₹50 worth" never comes to more than ₹50.
+    if (paise > 0 && item.price > 0) setQty(fmtQty(whole ? Math.floor(paise / item.price) : Math.floor((paise / item.price) * 1000) / 1000));
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Scale className="size-5 text-amber-600" /> {item.name}
+          </DialogTitle>
+          <DialogDescription>
+            {formatINR(item.price)} per {unit}
+            {item.trackStock ? ` · ${fmtQty(item.stock)} ${unit} in stock` : ""}
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (quantity <= 0 && !editing) return toast.error(`Enter how many ${unit}`);
+            onSave(quantity);
+          }}
+        >
+          <div className="space-y-1">
+            <Label htmlFor="wq">Quantity ({unit})</Label>
+            <Input
+              id="wq"
+              value={qty}
+              onChange={(e) => (setQty(e.target.value.replace(/[^\d.]/g, "")), setAmount(""))}
+              inputMode="decimal"
+              placeholder={whole ? "e.g. 250" : "e.g. 0.750"}
+              className="h-12 text-center text-2xl font-bold tabular-nums"
+              autoFocus
+            />
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {QUICK_WEIGHTS[unit].map((w) => (
+              <Button key={w} type="button" variant="outline" size="sm" onClick={() => (setQty(String(w)), setAmount(""))}>
+                {unit === "kg" && w < 1 ? `${w * 1000} g` : unit === "l" && w < 1 ? `${w * 1000} ml` : `${w} ${unit}`}
+              </Button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <Label htmlFor="wa" className="shrink-0 text-xs text-muted-foreground">
+              Or worth ₹
+            </Label>
+            <Input id="wa" value={amount} onChange={(e) => byAmount(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" placeholder="e.g. 50" />
+          </div>
+          <p className="flex items-baseline justify-between rounded-lg bg-muted p-3">
+            <span className="text-sm text-muted-foreground">
+              {fmtQty(quantity)} {unit} × {formatINR(item.price)}
+            </span>
+            <span className="text-xl font-bold tabular-nums">{formatINR(line)}</span>
+          </p>
+          {over && <p className="text-xs font-medium text-amber-700">More than the {fmtQty(item.stock)} {unit} in stock.</p>}
+          <div className="grid grid-cols-2 gap-2">
+            {editing ? (
+              <Button type="button" variant="outline" onClick={() => onSave(0)}>
+                <Trash2 className="size-4" /> Remove
+              </Button>
+            ) : (
+              <Button type="button" variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+            )}
+            <Button type="submit">{editing ? "Update" : "Add to bill"}</Button>
+          </div>
+        </form>
       </DialogContent>
     </Dialog>
   );

@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bluetooth, Loader2, Printer, ReceiptText, RefreshCw } from "lucide-react";
+import { Bluetooth, Loader2, Printer, QrCode, ReceiptText, RefreshCw } from "lucide-react";
+import QRCode from "qrcode";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -12,9 +13,19 @@ import { Switch } from "@/components/ui/switch";
 import { api, errorMessage } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { canUseBluetooth, loadPrinter, pairedPrinters, printBytes, savePrinter, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
-import { printReceiptInBrowser, receiptEscPos, toBase64 } from "@/lib/pos/receipt";
+import { logoEscPos, printReceiptInBrowser, receiptEscPos, toBase64 } from "@/lib/pos/receipt";
+import { upiPayLink, UPI_ID_RE } from "@/lib/pos/upi";
+import { ImageUploader } from "@/components/shared/image-uploader";
 
-type S = { billingStyle: "PRODUCTS" | "MENU"; tokensEnabled: boolean; receiptFooter: string; nonGst: boolean };
+type S = {
+  billingStyle: "PRODUCTS" | "MENU";
+  tokensEnabled: boolean;
+  receiptFooter: string;
+  nonGst: boolean;
+  billUpiId: string;
+  logoUrl: string | null;
+  shopName: string;
+};
 
 export function BillingSettingsClient({ owner, settings }: { owner: boolean; settings: S }) {
   const router = useRouter();
@@ -50,7 +61,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
   }
 
   const testLines = [
-    { text: "Dukaan Express", align: "center" as const, bold: true, big: true },
+    { text: s.shopName.replace(/[^\x20-\x7E]/g, "") || "Dukaan Express", align: "center" as const, bold: true, big: true },
     { text: "Printer test", align: "center" as const },
     { text: "-".repeat(p.width === 80 ? 48 : 32) },
     { text: "If you can read this, billing will print here.", align: "center" as const },
@@ -58,20 +69,31 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
   async function test() {
     if (bt && p.address) {
       try {
-        await printBytes(p.address, toBase64(receiptEscPos(testLines)));
+        await printBytes(p.address, toBase64(receiptEscPos(testLines, await logoEscPos(settings.logoUrl, p.width))));
         toast.success("Test page sent");
       } catch (e) {
         toast.error(`Printer: ${errorMessage(e)}`);
       }
-    } else printReceiptInBrowser(testLines, p.width);
+    } else printReceiptInBrowser(testLines, p.width, settings.logoUrl);
   }
 
+  const upi = s.billUpiId.replace(/\s+/g, "").toLowerCase();
+  const upiOk = !upi || UPI_ID_RE.test(upi);
+
   async function saveShop() {
+    if (!upiOk) return toast.error("Enter a UPI ID like shopname@okaxis");
     setSaving(true);
     try {
       await api("/shop/billing/settings", {
         method: "PATCH",
-        body: { billingStyle: s.billingStyle, tokensEnabled: s.tokensEnabled, receiptFooter: s.receiptFooter.trim() || null, nonGst: s.nonGst },
+        body: {
+          billingStyle: s.billingStyle,
+          tokensEnabled: s.tokensEnabled,
+          receiptFooter: s.receiptFooter.trim() || null,
+          nonGst: s.nonGst,
+          billUpiId: upi || null,
+          logoUrl: s.logoUrl,
+        },
       });
       toast.success("Saved");
       router.refresh();
@@ -199,6 +221,18 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
           <Switch checked={s.nonGst} disabled={!owner} onCheckedChange={(v) => setS({ ...s, nonGst: v })} />
         </label>
         <div className="space-y-1.5">
+          <Label className="text-xs">Shop logo (printed at the top of bills)</Label>
+          {owner ? (
+            <ImageUploader value={s.logoUrl ? [s.logoUrl] : []} onChange={(u) => setS({ ...s, logoUrl: u[0] ?? null })} folder="shops" max={1} />
+          ) : s.logoUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={s.logoUrl} alt="" className="h-16 rounded border bg-white object-contain p-1" />
+          ) : (
+            <p className="text-xs text-muted-foreground">No logo</p>
+          )}
+          <p className="text-xs text-muted-foreground">A simple logo on a white background prints best. Thermal printers print it in black and white.</p>
+        </div>
+        <div className="space-y-1.5">
           <Label htmlFor="footer" className="text-xs">
             Message at the bottom of the bill
           </Label>
@@ -211,12 +245,65 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
             maxLength={200}
           />
         </div>
+        <div className="space-y-1.5 rounded-xl border p-3">
+          <Label htmlFor="upi" className="flex items-center gap-1.5 text-sm font-semibold">
+            <QrCode className="size-4 text-primary" /> Pay by UPI QR
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            Your UPI ID. When a bill is paid by UPI, the checkout shows a QR for the exact amount. The customer scans it with any UPI app and the money comes straight to
+            you, with no fees.
+          </p>
+          <Input
+            id="upi"
+            value={s.billUpiId}
+            disabled={!owner}
+            onChange={(e) => setS({ ...s, billUpiId: e.target.value })}
+            placeholder="e.g. srilakshmi@okaxis or 98xxxxxxxx@ybl"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={100}
+            aria-invalid={!upiOk}
+          />
+          {!upiOk && <p className="text-xs text-red-600">That doesn&apos;t look like a UPI ID (name@bank).</p>}
+          {upi && upiOk && <UpiTest upi={upi} payee={s.shopName} />}
+        </div>
         {owner && (
           <Button onClick={saveShop} disabled={saving}>
             {saving && <Loader2 className="size-4 animate-spin" />} Save
           </Button>
         )}
       </Card>
+    </div>
+  );
+}
+
+/** A ₹1 test QR, so the owner can scan it with their own phone and check the UPI ID is right. */
+function UpiTest({ upi, payee }: { upi: string; payee: string }) {
+  const [svg, setSvg] = useState<string | null>(null);
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    if (!show) return;
+    let live = true;
+    QRCode.toString(upiPayLink({ upiId: upi, payee, amountPaise: 100, note: "Test" }), { type: "svg", margin: 1 })
+      .then((x) => live && setSvg(x))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [show, upi, payee]);
+  if (!show)
+    return (
+      <Button type="button" size="sm" variant="outline" onClick={() => setShow(true)}>
+        <QrCode className="size-4" /> Show a ₹1 test QR
+      </Button>
+    );
+  return (
+    <div className="flex items-center gap-3 rounded-lg bg-white p-2 text-slate-900">
+      {svg ? <div className="size-28 shrink-0 [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: svg }} /> : <Loader2 className="size-5 animate-spin" />}
+      <p className="text-xs">
+        Scan with your phone&apos;s UPI app. It should show <b>{payee}</b> and ₹1. You don&apos;t have to pay. Save once it looks right.
+      </p>
     </div>
   );
 }

@@ -56,6 +56,9 @@ export type CatalogSource = "inv" | "menu" | "stock";
  * - online + billing shops: the shared online product list (stock shared with online orders);
  * - billing-only restaurants: their menu; billing-only kiranas: their own inventory items that have a price.
  */
+export type LooseUnit = "kg" | "g" | "l" | "ml";
+const looseUnit = (u: string): LooseUnit | null => (["kg", "g", "l", "ml"].includes(u) ? (u as LooseUnit) : null);
+
 export async function billingCatalog(shop: { id: string; mode: string; billingStyle: string }, branchId: string | null = null) {
   if (shop.mode === "BILLING" && shop.billingStyle === "MENU") {
     const menu = await db.menuItem.findMany({ where: { shopId: shop.id, deletedAt: null, available: true }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { name: "asc" }] });
@@ -74,6 +77,7 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
       image: null as string | null,
       barcode: null as string | null,
       sku: null as string | null,
+      measure: null as LooseUnit | null,
     }));
   }
   if (shop.mode === "BILLING") {
@@ -97,6 +101,8 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
         image: null as string | null,
         barcode: null as string | null,
         sku: null as string | null,
+        /** Sold loose by weight or volume: the bill asks how much. */
+        measure: looseUnit(i.unit),
       }))
       .sort((a, b) => a.categoryOrder - b.categoryOrder || a.name.localeCompare(b.name));
   }
@@ -124,6 +130,7 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
       image: i.product.images[0]?.url ?? null,
       barcode: i.product.barcode,
       sku: i.shopSku ?? i.product.sku,
+      measure: null as LooseUnit | null,
     }))
     .sort((a, b) => a.categoryOrder - b.categoryOrder || a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
 }
@@ -148,6 +155,9 @@ export async function billingContext(user: SessionUser) {
       tokensEnabled: shop.tokensEnabled,
       footer: shop.receiptFooter,
       mode: shop.mode,
+      /** Pay-by-QR at checkout (null: not set up). */
+      upiId: shop.billUpiId,
+      logoUrl: shop.logoUrl,
     },
     /** Shown when the shop has more than one branch; bills, stock and tokens are per branch. */
     branch: { id: branch.id, name: branch.name, multi: branches.length > 1 },
@@ -504,6 +514,22 @@ export const zBillingSettings = z.object({
   receiptFooter: z.string().trim().max(200).nullable().optional(),
   /** Bills without GST (Bill of Supply). */
   nonGst: z.boolean().optional(),
+  /** UPI ID for the pay-by-QR screen at checkout; empty clears it. */
+  billUpiId: z
+    .string()
+    .trim()
+    .max(100)
+    .transform((v) => v.replace(/\s+/g, "").toLowerCase())
+    .refine((v) => v === "" || /^[a-z0-9._-]{2,256}@[a-z][a-z0-9.-]{1,63}$/.test(v), "Enter a UPI ID like shopname@okaxis")
+    .nullable()
+    .optional(),
+  /** Shop logo, printed at the top of bills. Must be an image we uploaded. */
+  logoUrl: z
+    .string()
+    .max(500)
+    .refine((v) => /^https:\/\/res\.cloudinary\.com\//.test(v) || /^\/uploads\/shops\/[\w-]+\.\w+$/.test(v), "Upload the logo again")
+    .nullable()
+    .optional(),
 });
 
 export async function updateBillingSettings(user: SessionUser, input: z.infer<typeof zBillingSettings>) {
@@ -511,7 +537,11 @@ export async function updateBillingSettings(user: SessionUser, input: z.infer<ty
   const shop = await billingShopFor(user);
   await db.shop.update({
     where: { id: shop.id },
-    data: { ...input, receiptFooter: input.receiptFooter === undefined ? undefined : input.receiptFooter || null },
+    data: {
+      ...input,
+      receiptFooter: input.receiptFooter === undefined ? undefined : input.receiptFooter || null,
+      billUpiId: input.billUpiId === undefined ? undefined : input.billUpiId || null,
+    },
   });
   await audit(actorOf(user), "billing.settings", "Shop", shop.id, { after: input });
   return { ok: true };
