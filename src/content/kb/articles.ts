@@ -14,7 +14,7 @@ Any shop owner can start billing on Dukaan Express on their own, in a few minute
 ## Sign up
 
 1. Open **Dukaan Partner** (or the website) and go to the **Staff login**.
-2. Tap **New shop? Start billing free**.
+2. Tap **New organization? Sign up here**.
 3. Enter your name, mobile number, email and a password. Verify the email with the code sent to it.
 4. Enter your shop's name, address, city and pincode.
 5. Tap **Create account**. You land straight on **New bill**.

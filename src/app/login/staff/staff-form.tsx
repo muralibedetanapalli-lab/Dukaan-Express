@@ -65,9 +65,9 @@ export function StaffLoginForm({ showRiderSignup = true, showPartnerSignup = tru
       </Button>
       {showPartnerSignup && (
         <p className="text-center text-sm text-muted-foreground">
-          New shop?{" "}
+          New organization?{" "}
           <Link href="/partner-signup" className="font-semibold text-primary hover:underline">
-            Start billing free
+            Sign up here
           </Link>
         </p>
       )}
