@@ -328,6 +328,14 @@ export async function handleCashfreeWebhook(rawBody: string, signature: string |
           if (pay.payment_amount !== undefined && toPaise(pay.payment_amount) !== b.total) throw new Error(`Amount mismatch for ${gatewayOrderId}`);
           const { markBulkPaid } = await import("./bulk");
           await markBulkPaid(b.id, String(pay.cf_payment_id));
+        } else {
+          // A shop buying a yearly plan.
+          const plan = await db.planPurchase.findUnique({ where: { gatewayOrderId } });
+          if (plan) {
+            if (pay.payment_amount !== undefined && toPaise(pay.payment_amount) !== plan.amount) throw new Error(`Amount mismatch for ${gatewayOrderId}`);
+            const { markPlanPaid } = await import("./subscription");
+            await markPlanPaid(plan.id, String(pay.cf_payment_id));
+          }
         }
       }
     } else if (body.type === "PAYMENT_FAILED_WEBHOOK" && gatewayOrderId && pay) {

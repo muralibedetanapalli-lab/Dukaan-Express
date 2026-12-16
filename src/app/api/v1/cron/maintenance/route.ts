@@ -6,6 +6,7 @@ import { unauthorized } from "@/server/errors";
 import { safeEqual } from "@/server/auth/password";
 import { expireUnpaidOrders, reconcileRefunds } from "@/server/services/payment";
 import { expireUnpaidBulkOrders } from "@/server/services/bulk";
+import { expirePlans } from "@/server/services/subscription";
 import { transitionOrder, SYSTEM } from "@/server/services/order";
 import { getSettings } from "@/server/services/settings";
 import { sweepWaitingDeliveries } from "@/server/services/delivery";
@@ -33,6 +34,11 @@ export async function GET(req: NextRequest) {
       return 0;
     });
     const refundsSettled = await reconcileRefunds();
+    // Yearly plans (Standard / Pro) that ran out drop back to Free.
+    const plansExpired = await expirePlans().catch((e) => {
+      console.warn("[cron] plan expiry failed", e);
+      return 0;
+    });
 
     const acceptCutoff = new Date(Date.now() - settings.order.shopAcceptTimeoutMinutes * 60_000);
     const ignored = await db.order.findMany({ where: { status: "SHOP_PENDING", updatedAt: { lt: acceptCutoff } }, select: { id: true } });
@@ -60,7 +66,7 @@ export async function GET(req: NextRequest) {
       db.otp.deleteMany({ where: { createdAt: { lt: day } } }),
       db.idempotencyKey.deleteMany({ where: { createdAt: { lt: day } } }),
     ]);
-    return NextResponse.json({ data: { expired, bulkExpired, refundsSettled, autoRejected: ignored.length, waitingForRider: riders.waiting, noRiderAlerts: riders.alerted, badgesAwarded: badges, prunedOtps: otps.count, prunedKeys: keys.count } });
+    return NextResponse.json({ data: { expired, bulkExpired, refundsSettled, plansExpired, autoRejected: ignored.length, waitingForRider: riders.waiting, noRiderAlerts: riders.alerted, badgesAwarded: badges, prunedOtps: otps.count, prunedKeys: keys.count } });
   } catch (e) {
     return errorResponse(e);
   }

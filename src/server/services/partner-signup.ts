@@ -82,6 +82,7 @@ export async function signupPartner(input: z.infer<typeof zPartnerSignup>, ip: s
           moduleInventory: false,
           moduleAccounts: false,
           maxOutlets: 1,
+          maxStaff: 1,
           selfSignup: true,
           // Printed on bills. Not on the map: billing-only shops aren't listed (the admin sets the pin if it goes online).
           address: { create: { line1: input.shop.address, city: input.shop.city, state: input.shop.state, pincode: input.shop.pincode, latitude: 0, longitude: 0 } },

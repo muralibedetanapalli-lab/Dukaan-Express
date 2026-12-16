@@ -10,7 +10,7 @@ export default async function StaffLoginPage() {
   // The Partner and Rider apps are for staff only — no customer login link there.
   const app = await nativeApp();
   return (
-    <AuthShell>
+    <AuthShell brand={app === "rider" ? "Dukaan Rider" : "Dukaan Partner"}>
       <h1 className="text-2xl font-bold">Staff login</h1>
       <p className="mt-1 text-sm text-muted-foreground">
         {app === "shop" ? "For shop owners and dealers." : app === "rider" ? "For delivery riders." : "For shop owners, dealers, delivery riders and platform administrators."}

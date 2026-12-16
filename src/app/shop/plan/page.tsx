@@ -1,71 +1,98 @@
 import { redirect } from "next/navigation";
-import { Check, Lock } from "lucide-react";
+import { Check } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/shared/misc";
 import { getSessionUser } from "@/server/auth/session";
+import { db } from "@/server/db";
 import { activeShopFor } from "@/server/services/inventory";
 import { branchesOf } from "@/server/services/branches";
 import { planOf } from "@/server/services/plan";
+import { planPurchases } from "@/server/services/subscription";
 import { ContactAdmin } from "../locked-module";
+import { PlanPicker } from "./plan-picker";
 
 export const metadata = { title: "Your plan" };
 export const dynamic = "force-dynamic";
 
-/** What the shop's plan includes, and the paid add-ons (switched on by the admin). */
-export default async function PlanPage() {
+/** Free, Standard and Pro: pick one (paid plans are bought online for a year). Custom plans are set by the admin. */
+export default async function PlanPage({ searchParams }: { searchParams: Promise<{ welcome?: string }> }) {
   const user = (await getSessionUser())!;
   if (user.role !== "SHOP_OWNER") redirect("/shop/billing");
+  const { welcome } = await searchParams;
   const { shop } = await activeShopFor(user);
   const p = planOf(shop);
-  const outlets = (await branchesOf(shop)).length;
-  const included = ["Counter billing: printed, WhatsApp and UPI QR bills", "Menu: your items and prices", "Khata (customer credit)", "Cashiers and day close"];
-  const addOns = [
-    { name: "More outlets", note: "Bill from several branches with one account", on: p.maxOutlets == null || p.maxOutlets > 1, detail: p.maxOutlets == null ? "No limit" : `${outlets} of ${p.maxOutlets} used` },
-    { name: "Inventory", note: "Stock for every item, purchases, wastage, low-stock alerts", on: p.inventory },
-    { name: "Accounts (P&L)", note: "Profit & loss, expenses, Excel and PDF reports", on: p.accounts },
-    { name: "Online orders", note: "List your shop on Dukaan Express for home delivery", on: p.online },
-  ];
-  return (
-    <div className="mx-auto max-w-3xl space-y-4">
-      <PageHeader title="Your plan" description={p.free ? "You're on the Free plan." : "Your shop's plan and add-ons."} />
-      <Card className="gap-3 p-5">
-        <div className="flex items-center justify-between">
-          <p className="text-lg font-bold">{p.free ? "Free plan" : "Paid plan"}</p>
-          {p.free && <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">₹0</span>}
-        </div>
-        <div className="grid gap-1.5 text-sm">
-          {included.map((t) => (
-            <p key={t} className="flex items-center gap-2">
-              <Check className="size-4 shrink-0 text-emerald-600" /> {t}
-            </p>
-          ))}
-          <p className="flex items-center gap-2">
-            <Check className="size-4 shrink-0 text-emerald-600" /> {p.maxOutlets == null ? "Unlimited outlets" : `${p.maxOutlets} outlet${p.maxOutlets === 1 ? "" : "s"}`}
-          </p>
-        </div>
-      </Card>
-      <Card className="gap-0 p-0">
-        <p className="border-b px-5 py-3 font-semibold">Add-ons (separate cost)</p>
-        <div className="divide-y">
-          {addOns.map((a) => (
-            <div key={a.name} className="flex items-center justify-between gap-3 px-5 py-3">
-              <div className="min-w-0">
-                <p className="font-semibold">{a.name}</p>
-                <p className="text-xs text-muted-foreground">{a.note}</p>
+  const [outlets, staff, history] = await Promise.all([
+    branchesOf(shop).then((b) => b.length),
+    db.shopStaff.count({ where: { shopId: shop.id, user: { deletedAt: null, status: "ACTIVE" } } }),
+    planPurchases(shop.id),
+  ]);
+  const welcomeMode = welcome === "1" && shop.plan === "FREE";
+
+  if (shop.plan === "PAID") {
+    const rows = [
+      ["Inventory", p.inventory ? "On" : "Off"],
+      ["Accounts (P&L)", p.accounts ? "On" : "Off"],
+      ["Outlets", p.maxOutlets == null ? `${outlets} (no limit)` : `${outlets} of ${p.maxOutlets}`],
+      ["Staff logins", p.maxStaff == null ? `${staff} (no limit)` : `${staff} of ${p.maxStaff}`],
+      ["Online orders", p.online ? "On" : "Off"],
+    ];
+    return (
+      <div className="mx-auto max-w-3xl space-y-4">
+        <PageHeader title="Your plan" description="Your shop is on a custom plan set up by Dukaan Express." />
+        <Card className="gap-0 p-0">
+          <p className="border-b px-5 py-3 font-semibold">Custom plan</p>
+          <div className="divide-y">
+            {rows.map(([k, v]) => (
+              <div key={k} className="flex items-center justify-between px-5 py-2.5 text-sm">
+                <span>{k}</span>
+                <span className="font-semibold">{v}</span>
               </div>
-              {a.on ? (
-                <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">{a.detail ?? "On"}</span>
-              ) : (
-                <span className="flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
-                  <Lock className="size-3" /> {a.detail ?? "Locked"}
+            ))}
+          </div>
+        </Card>
+        <Card className="p-5">
+          <ContactAdmin topic="changing my plan" />
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <PageHeader
+        title={welcomeMode ? "Choose your plan" : "Your plan"}
+        description={
+          welcomeMode
+            ? "Your account is ready. Start on Free, or pick a plan with more features. You can upgrade any time."
+            : "Free, Standard and Pro. Paid plans are for one year and can be renewed."
+        }
+      />
+      <PlanPicker
+        current={shop.plan as "FREE" | "STANDARD" | "PRO"}
+        validUntil={p.validUntil?.toISOString() ?? null}
+        usage={{ outlets, maxOutlets: p.maxOutlets, staff, maxStaff: p.maxStaff }}
+        welcome={welcomeMode}
+      />
+      {history.length > 0 && (
+        <Card className="gap-0 p-0">
+          <p className="border-b px-5 py-3 font-semibold">Payments</p>
+          <div className="divide-y">
+            {history.map((h) => (
+              <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 text-sm">
+                <span className="flex items-center gap-2">
+                  <Check className="size-4 text-emerald-600" /> {h.plan === "PRO" ? "Pro" : "Standard"} plan, 1 year
                 </span>
-              )}
-            </div>
-          ))}
-        </div>
-      </Card>
+                <span className="text-muted-foreground">
+                  ₹{(h.amount / 100).toLocaleString("en-IN")} · paid {h.paidAt?.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}
+                  {h.validUntil && ` · until ${h.validUntil.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
       <Card className="p-5">
-        <ContactAdmin topic="paid add-ons" />
+        <ContactAdmin topic="Dukaan Partner plans" />
       </Card>
     </div>
   );

@@ -176,7 +176,7 @@ export function BranchesClient({
               {maxOutlets === 1 ? "" : "s"}
             </span>
             <span>
-              More outlets are a paid add-on. Contact admin for more details.
+              Upgrade your plan for more outlets: Standard has 2, Pro has 5.
             </span>
           </Link>
         ) : (

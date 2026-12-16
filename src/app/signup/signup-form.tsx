@@ -31,7 +31,7 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
   const shopOk = !partner || (shopName.trim().length >= 2 && shopAddress.trim().length >= 5 && city.trim().length >= 2 && /^\d{6}$/.test(pincode));
   const [areaId, setAreaId] = useState("");
   const nextParam = useSearchParams().get("next");
-  const next = rider ? "/rider" : partner ? "/shop/billing" : safeNext(nextParam);
+  const next = rider ? "/rider" : partner ? "/shop/plan?welcome=1" : safeNext(nextParam);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
@@ -109,7 +109,7 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
             shop: { name: shopName.trim(), address: shopAddress.trim(), city: city.trim(), pincode },
           },
         });
-        toast.success("Your shop is ready. Add your menu and start billing!");
+        toast.success("Your account is ready. Now choose your plan.");
       } else if (rider) {
         await api("/rider-signup", { body: { name: name.trim(), phone, email: email.trim(), password, areaId, verificationToken: token } });
         toast.success("Account created! Now upload your documents.");
@@ -153,9 +153,9 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
 
       {partner && (
         <div className="grid gap-3 rounded-xl border p-3">
-          <p className="text-sm font-semibold">Your shop</p>
+          <p className="text-sm font-semibold">Your organization</p>
           <div className="grid gap-2">
-            <Label htmlFor="shopname">Shop name</Label>
+            <Label htmlFor="shopname">Organization name</Label>
             <Input id="shopname" value={shopName} onChange={(e) => setShopName(e.target.value)} maxLength={80} className="h-11" placeholder="e.g. Sri Lakshmi Tiffins" />
           </div>
           <div className="grid gap-2">

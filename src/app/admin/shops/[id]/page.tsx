@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db } from "@/server/db";
+import { istDate } from "@/server/services/billing";
 import { getSettings } from "@/server/services/settings";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -95,7 +96,15 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
         shopId={id}
         selfSignup={shop.selfSignup}
         outlets={(await branchesOf(shop)).length}
-        initial={{ plan: shop.plan, moduleInventory: shop.moduleInventory, moduleAccounts: shop.moduleAccounts, maxOutlets: shop.maxOutlets }}
+        staff={await db.shopStaff.count({ where: { shopId: id, user: { deletedAt: null, status: "ACTIVE" } } })}
+        initial={{
+          plan: shop.plan,
+          moduleInventory: shop.moduleInventory,
+          moduleAccounts: shop.moduleAccounts,
+          maxOutlets: shop.maxOutlets,
+          maxStaff: shop.maxStaff,
+          validUntil: shop.planValidUntil ? istDate(shop.planValidUntil) : null,
+        }}
       />
       <ShopDealerCard
         shopId={id}

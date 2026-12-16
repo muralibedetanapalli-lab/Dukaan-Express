@@ -304,6 +304,8 @@ model Shop {
   moduleInventory     Boolean        @default(true) // stock tracking (billing-only shops)
   moduleAccounts      Boolean        @default(true) // profit & loss, expenses, reports
   maxOutlets          Int? // outlets (branches incl. the main one) allowed; null = no limit
+  maxStaff            Int? // active staff logins allowed; null = no limit
+  planValidUntil      DateTime? // STANDARD / PRO: the plan drops back to FREE after this
   selfSignup          Boolean        @default(false) // created by the owner from the signup page
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
@@ -324,6 +326,7 @@ model Shop {
   agreements      ShopAgreement[]
   bulkPurchases   BulkOrder[]          @relation("BulkBuyer")
   staff           ShopStaff[]
+  planPurchases   PlanPurchase[]
   bills           Bill[]
   menuItems       MenuItem[]
   stockCategories StockCategory[]
@@ -1347,8 +1350,34 @@ model BulkOrderItem {
 }
 
 enum ShopPlan {
-  FREE
+  FREE // self signup: billing + menu, 1 outlet, 1 staff login
+  STANDARD // bought yearly: + Inventory, Accounts, 2 outlets, 5 staff logins
+  PRO // bought yearly: Standard + restaurant features, 5 outlets, 20 staff logins
+  PAID // custom: set up by the team or a dealer, limits set by the admin
+}
+
+enum PlanPurchaseStatus {
+  PENDING
   PAID
+  FAILED
+}
+
+/// A shop buying (or renewing) a yearly plan online through Cashfree.
+model PlanPurchase {
+  id               String             @id @default(cuid())
+  shopId           String
+  shop             Shop               @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  plan             ShopPlan
+  amount           Int // paise
+  status           PlanPurchaseStatus @default(PENDING)
+  gatewayOrderId   String             @unique
+  gatewayPaymentId String?
+  paidAt           DateTime?
+  validUntil       DateTime? // the plan's end date this purchase set
+  createdById      String?
+  createdAt        DateTime           @default(now())
+
+  @@index([shopId, createdAt])
 }
 
 enum ShopMode {

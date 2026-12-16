@@ -3,7 +3,8 @@ import { Zap } from "lucide-react";
 import { BrandName } from "./brand";
 import { appHome, nativeApp } from "@/server/native-app";
 
-export async function AuthShell({ children }: { children: React.ReactNode }) {
+/** `brand` replaces the "Dukaan Express" name, e.g. "Dukaan Partner" on staff screens. */
+export async function AuthShell({ children, brand }: { children: React.ReactNode; brand?: string }) {
   // Inside the Rider / Partner app the logo leads to that app, not the customer store.
   const home = appHome(await nativeApp());
   return (
@@ -13,7 +14,7 @@ export async function AuthShell({ children }: { children: React.ReactNode }) {
           <span className="grid size-9 place-items-center rounded-xl bg-white/20">
             <Zap className="size-5" />
           </span>
-          <BrandName />
+          <BrandName name={brand} />
         </Link>
         <div>
           <p className="text-4xl leading-tight font-extrabold">Your neighbourhood stores,<br />delivered in minutes.</p>
@@ -25,7 +26,7 @@ export async function AuthShell({ children }: { children: React.ReactNode }) {
       <div className="flex items-center justify-center px-4 py-12">
         <div className="w-full max-w-sm">
           <Link href={home} className="mb-8 flex items-center gap-2 text-lg font-bold text-primary lg:hidden">
-            <Zap className="size-5" /> <BrandName />
+            <Zap className="size-5" /> <BrandName name={brand} />
           </Link>
           {children}
         </div>

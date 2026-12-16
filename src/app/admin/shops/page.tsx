@@ -102,7 +102,7 @@ export default async function AdminShopsPage({ searchParams }: { searchParams: P
                 <TableCell>
                   <div className="flex flex-col items-start gap-1">
                     <Pill tone={s.approvalStatus === "APPROVED" ? "success" : s.approvalStatus === "PENDING" ? "warning" : "danger"}>{s.approvalStatus.toLowerCase()}</Pill>
-                    {s.plan === "FREE" && <Pill tone="primary">free plan{s.selfSignup ? " · signed up" : ""}</Pill>}
+                    {s.plan !== "PAID" && <Pill tone="primary">{s.plan.toLowerCase()} plan{s.selfSignup ? " · signed up" : ""}</Pill>}
                     {s.approvalStatus === "APPROVED" &&
                       !(s.selfSignup && s.mode === "BILLING") &&
                       (!s.agreementAcceptedAt && !s.isActive ? (

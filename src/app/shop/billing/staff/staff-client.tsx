@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import { KeyRound, Loader2, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
@@ -23,7 +25,20 @@ const ACCESS: { value: Access; label: string; hint: string }[] = [
 ];
 
 /** `branches` is empty for a one-branch shop (no branch pickers then). `inventory`: the shop has the Inventory add-on. */
-export function StaffClient({ cashiers, branches, current, inventory }: { cashiers: C[]; branches: { key: string; name: string }[]; current: string; inventory: boolean }) {
+export function StaffClient({
+  cashiers,
+  branches,
+  current,
+  inventory,
+  maxStaff = null,
+}: {
+  cashiers: C[];
+  branches: { key: string; name: string }[];
+  current: string;
+  inventory: boolean;
+  maxStaff?: number | null; // staff logins the plan allows (null = no limit)
+}) {
+  const activeCount = cashiers.filter((c) => c.status === "ACTIVE").length;
   const router = useRouter();
   const [f, setF] = useState({ name: "", email: "", phone: "", password: "", branch: current, access: "BILLING" as Access });
   const [busy, setBusy] = useState<string | null>(null);
@@ -100,6 +115,14 @@ export function StaffClient({ cashiers, branches, current, inventory }: { cashie
         <p className="text-xs text-muted-foreground">
           Each login works at one outlet and sees only what you allow. They sign in with email and password at the staff login.
         </p>
+        {maxStaff != null && (
+          <p className={cn("rounded-lg px-3 py-2 text-xs", activeCount >= maxStaff ? "bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" : "bg-muted")}>
+            {activeCount} of {maxStaff} staff login{maxStaff === 1 ? "" : "s"} in use.{" "}
+            <Link href="/shop/plan" className="font-semibold text-primary hover:underline">
+              {activeCount >= maxStaff ? "Upgrade for more" : "See plans"}
+            </Link>
+          </p>
+        )}
         <form onSubmit={add} className="space-y-2">
           <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Name" required minLength={2} />
           <Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="Email (login)" required />

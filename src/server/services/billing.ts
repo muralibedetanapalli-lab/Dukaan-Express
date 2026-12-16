@@ -12,7 +12,7 @@ import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
 import { billingScope } from "./branches";
 import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, reverseBillOnKhata } from "./khata";
 import { zBillKhata } from "./khata-schema";
-import { requireModule } from "./plan";
+import { requireModule, requireStaffRoom } from "./plan";
 import { requireBilling, STAFF_ACCESS, type StaffAccessKind } from "./staff-access";
 import { sendWelcome } from "./welcome";
 
@@ -695,6 +695,7 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
   if (!at) throw notFound("Branch");
   const flags = accessFlags(input.access);
   if (flags.canStock) requireModule(shop, "inventory");
+  requireStaffRoom(shop, await activeStaffCount(shop.id));
   const password = input.password || temporaryPassword();
   if (!passwordPolicy.test(password)) throw badRequest(passwordPolicy.message);
   const clash = await db.user.findFirst({ where: { OR: [{ email: input.email }, ...(input.phone ? [{ phone: input.phone }] : [])] } });
@@ -714,6 +715,9 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
   return { id: u.id, temporaryPassword: input.password ? null : password };
 }
 
+/** Staff logins that are switched on (the plan limits these). */
+const activeStaffCount = (shopId: string) => db.shopStaff.count({ where: { shopId, user: { deletedAt: null, status: "ACTIVE" } } });
+
 async function ownCashier(user: SessionUser, cashierId: string) {
   requireOwner(user);
   const shop = await billingShopFor(user);
@@ -724,6 +728,7 @@ async function ownCashier(user: SessionUser, cashierId: string) {
 
 export async function setCashierActive(user: SessionUser, cashierId: string, active: boolean) {
   const staff = await ownCashier(user, cashierId);
+  if (active && staff.user.status !== "ACTIVE") requireStaffRoom(await billingShopFor(user), await activeStaffCount(staff.shopId));
   await db.user.update({ where: { id: staff.userId }, data: { status: active ? "ACTIVE" : "INACTIVE", sessionVersion: { increment: 1 } } });
   await audit(actorOf(user), active ? "cashier.activate" : "cashier.deactivate", "User", staff.userId);
   return { ok: true };

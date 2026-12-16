@@ -11,7 +11,7 @@ export async function ContactAdmin({ topic }: { topic: string }) {
   const wa = digits.length === 10 ? `91${digits}` : digits.length === 12 && digits.startsWith("91") ? digits : null;
   return (
     <div className="space-y-2">
-      <p className="text-sm font-semibold">Contact admin for more details</p>
+      <p className="text-sm font-semibold">Questions? Contact Dukaan Express</p>
       <div className="flex flex-wrap gap-2">
         <Button asChild variant="outline" size="sm">
           <a href={`tel:${platform.supportPhone.replace(/[^\d+]/g, "")}`}>
@@ -43,14 +43,14 @@ export async function LockedModule({ title, description }: { title: string; desc
         <Lock className="size-6" />
       </span>
       <div className="space-y-1">
-        <h1 className="text-xl font-bold">{title} is a paid add-on</h1>
+        <h1 className="text-xl font-bold">{title} needs a paid plan</h1>
         <p className="text-sm text-muted-foreground">{description}</p>
-        <p className="text-sm text-muted-foreground">It isn&apos;t included in your current plan. The Dukaan Express team can switch it on for you.</p>
+        <p className="text-sm text-muted-foreground">It&apos;s included in the Standard and Pro plans.</p>
       </div>
+      <Button asChild className="w-fit">
+        <Link href="/shop/plan">See plans and upgrade</Link>
+      </Button>
       <ContactAdmin topic={title} />
-      <Link href="/shop/plan" className="text-sm font-semibold text-primary hover:underline">
-        See your plan and add-ons
-      </Link>
     </Card>
   );
 }

@@ -9,38 +9,45 @@ export type KbAudience = "owner" | "staff" | "dealer";
 export type KbArticle = { slug: string; title: string; summary: string; group: string; for: KbAudience[]; minutes: number; body: string; download?: { href: string; label: string } };
 
 const startBillingFree = `
-Any shop owner can start billing on Dukaan Express on their own, in a few minutes, on the **Free plan**. No visit, no agreement and no payment needed.
+Any shop or restaurant can start billing on Dukaan Express on their own, in a few minutes. Start on the **Free plan** and upgrade to **Standard** or **Pro** whenever you need more.
 
 ## Sign up
 
 1. Open **Dukaan Partner** (or the website) and go to the **Staff login**.
 2. Tap **New organization? Sign up here**.
 3. Enter your name, mobile number, email and a password. Verify the email with the code sent to it.
-4. Enter your shop's name, address, city and pincode.
-5. Tap **Create account**. You land straight on **New bill**.
+4. Enter your organization's name, address, city and pincode.
+5. Tap **Create account**.
+6. **Choose your plan.** Free is already selected: tap **Continue with Free** to start billing, or pick Standard or Pro and pay online.
 
-> The Dukaan Express team gets a note that your shop signed up, in case you need help getting started.
+> The Dukaan Express team gets a note that you signed up, in case you need help getting started.
 
-## What the Free plan includes
+## The plans
 
-- Counter billing: printed bills, bills on WhatsApp, and UPI QR to collect payment
-- Your own **menu**: items and prices (see [Counter billing](kb:counter-billing))
-- **Khata**: customers who buy now and pay later (see [Khata](kb:khata))
-- Cashiers and **Close day**
-- **1 outlet**
+| | Free | Standard | Pro |
+|---|---|---|---|
+| Price | ₹0 | ₹6,000 / year | ₹12,000 / year |
+| Counter billing, menu, khata, close day | Yes | Yes | Yes |
+| Inventory management | | Yes | Yes |
+| Accounts: profit & loss, expenses, reports | | Yes | Yes |
+| Outlets | 1 | 2 | 5 |
+| Staff logins | 1 | 5 | 20 |
+| Table management, kitchen KOT, table QR, waiters, live order updates, automated WhatsApp bills | | | Coming soon |
 
-## Paid add-ons
+On the Free plan, Inventory and Accounts show a **lock** in the menu; opening them explains what they do and links to the plans.
 
-These cost extra. On the Free plan they show a **lock** in the menu, and opening them explains what they do.
+## Upgrade or renew
 
-| Add-on | What it gives you |
-|---|---|
-| **More outlets** | More than one outlet (branch) under one account, with separate bills and stock |
-| **Inventory** | Stock for every item: purchases, use, wastage, low-stock alerts, transfers between outlets |
-| **Accounts (P&L)** | Expenses, profit & loss, and reports you can download as Excel or PDF |
-| **Online orders** | Your shop listed in the Dukaan Express app for home delivery |
+1. Tap **Free plan · Upgrade** at the bottom of the menu (or **Your plan** in the menu at the top on a phone).
+2. Pick **Standard** or **Pro**.
+3. Tap **Pay and upgrade** and pay with UPI, card or net banking.
+4. The plan switches on as soon as the payment goes through.
 
-See what you have in **Free plan · Add-ons** at the bottom of the menu. To add any of them, use **Contact admin for more details** on that page (call, WhatsApp or email). Once the Dukaan Express team switches an add-on on, you get a notification and it unlocks straight away.
+- Paid plans run for **one year** from the day you pay. The plan page shows the end date.
+- To **renew**, open the plan page, keep your plan selected and tap **Renew for 1 year**. The new year is added to your current end date.
+- Moving from Standard to **Pro** starts a new year from that day.
+- If a plan isn't renewed, the shop goes back to **Free** at the end date. Your bills, stock and staff logins are kept, but Inventory and Accounts lock again and you can't add outlets or logins above the Free limits.
+- **Online orders** (your shop listed in the Dukaan Express app) are set up by the Dukaan Express team: use the contact buttons on the plan page.
 `;
 
 const counterBilling = `
@@ -76,7 +83,7 @@ If the internet drops, bills are **saved on the phone** and get their bill numbe
 In **Printer & settings**, the owner chooses what the counter bills from:
 
 - **Menu** (restaurants, tiffin centres, cafes): tap tiles; items are added under **Billing → Menu**. Ready items sent by a central kitchen also show here with the quantity left (see [Inventory and transfers](kb:inventory-and-transfers)).
-- **Product list** (kiranas, supermarkets): search or scan; stock is counted. Needs the Inventory add-on.
+- **Product list** (kiranas, supermarkets): search or scan; stock is counted. Needs Inventory (Standard or Pro plan).
 
 ## Bills, cancelling and receipts
 
@@ -129,11 +136,11 @@ Each outlet closes its own day.
 
 ## Expenses
 
-Staff record money spent from the counter (milk, gas, cleaning) in **Billing → Expenses**. Owners see and add expenses in **Accounts**. Expenses need the **Accounts** add-on.
+Staff record money spent from the counter (milk, gas, cleaning) in **Billing → Expenses**. Owners see and add expenses in **Accounts**. Expenses need the **Standard** or **Pro** plan.
 
 ## Reports and downloads
 
-**Billing → Reports** (Accounts add-on) shows any period:
+**Billing → Reports** (Standard or Pro plan) shows any period:
 
 - Sales **day by day**, **best sellers**, and **payments** by type
 - **Expenses** by type, and **khata payments received**
@@ -147,7 +154,7 @@ A shop can have more than one **outlet** (branch): for example a **central kitch
 
 ## How many outlets
 
-The Dukaan Express team sets how many outlets each shop can have (the **More outlets** add-on; the Free plan includes 1). The owner adds them in **Branches** until the limit is reached. **Free plan · Add-ons** shows how many are used.
+Your plan sets how many outlets you can have: Free 1, Standard 2, Pro 5 (see [Sign up your organization](kb:start-billing-free)). The owner adds them in **Branches** until the limit is reached. The plan page shows how many are used.
 
 To work at another outlet, the owner switches outlet at the top of the menu.
 
@@ -163,7 +170,7 @@ In **Billing → Staff logins** the owner adds a login for each person. Each log
 
 Staff sign in at the same **Staff login** with their email and password, and land on the right screen. The owner can change a login's outlet or access at any time from the same list, reset its password, or switch it off.
 
-> Inventory access needs the **Inventory** add-on.
+> Inventory access needs the **Standard** or **Pro** plan.
 
 ## Example: a central kitchen and one outlet
 
@@ -177,7 +184,7 @@ See [Inventory and transfers](kb:inventory-and-transfers) for the details.
 `;
 
 const inventory = `
-**Inventory** (paid add-on) keeps stock for each outlet, organised in categories.
+**Inventory** (Standard and Pro plans) keeps stock for each outlet, organised in categories.
 
 ## Two kinds of items
 
@@ -236,7 +243,7 @@ Turn on **Print automatically after each bill** to print without tapping.
 `;
 
 export const KB_ARTICLES: KbArticle[] = [
-  { slug: "start-billing-free", title: "Start billing free", summary: "Sign up your shop yourself, the Free plan, and paid add-ons.", group: "Getting started", for: ["owner", "dealer"], minutes: 2, body: startBillingFree },
+  { slug: "start-billing-free", title: "Sign up your organization", summary: "Sign up yourself, then choose Free, Standard or Pro.", group: "Getting started", for: ["owner", "dealer"], minutes: 2, body: startBillingFree },
   { slug: "counter-billing", title: "Counter billing", summary: "Make bills, UPI QR, weights, hold bills, offline billing and receipts.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 4, body: counterBilling },
   { slug: "khata", title: "Khata (customer credit)", summary: "Customers who buy now and pay later: bills, payments, statements, reminders.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 3, body: khata },
   { slug: "close-day-and-reports", title: "Close day and reports", summary: "Count the cash, record expenses, and download reports as Excel or PDF.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: closeDay },

@@ -48,7 +48,8 @@ const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
 const MOBILE_SLOTS = 6;
 
 /** Paid modules the shop's plan doesn't include show a lock (their screens explain how to get them). */
-export type ShopPlanInfo = { free: boolean; inventory: boolean; accounts: boolean };
+/** `name`: Free / Standard / Pro, shown as a link to the plan screen (absent for custom plans). */
+export type ShopPlanInfo = { free: boolean; inventory: boolean; accounts: boolean; name?: string };
 const LOCKS: { href: string; key: "inventory" | "accounts" }[] = [
   { href: "/shop/stock", key: "inventory" },
   { href: "/shop/accounts", key: "accounts" },
@@ -234,14 +235,14 @@ export function ShopChrome({
           ))}
         </nav>
         <div className="space-y-1 border-t border-slate-800 p-3">
-          {plan.free && !cashier && (
+          {plan.name && !cashier && (
             <Link
               href="/shop/plan"
-              title="Free plan"
+              title={`${plan.name} plan`}
               className={cn("flex items-center gap-3 rounded-lg bg-emerald-500/15 px-3 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/25", collapsed && "justify-center px-0")}
             >
               <Sparkles className="size-5 shrink-0" />
-              {!collapsed && <span className="truncate">Free plan · Add-ons</span>}
+              {!collapsed && <span className="truncate">{plan.free ? "Free plan · Upgrade" : `${plan.name} plan`}</span>}
             </Link>
           )}
           {shops.length > 1 && (
@@ -316,11 +317,11 @@ export function ShopChrome({
                   <DropdownMenuSeparator />
                 </>
               )}
-              {plan.free && !cashier && (
+              {plan.name && !cashier && (
                 <>
                   <DropdownMenuItem asChild>
                     <Link href="/shop/plan">
-                      <Sparkles /> Free plan · Add-ons
+                      <Sparkles /> {plan.free ? "Free plan · Upgrade" : `${plan.name} plan`}
                     </Link>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
