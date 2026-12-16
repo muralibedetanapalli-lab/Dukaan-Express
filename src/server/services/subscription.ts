@@ -1,7 +1,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { db } from "@/server/db";
-import { env } from "@/server/env";
+import { env, partnerUrl } from "@/server/env";
 import { AppError, badRequest, conflict, notFound } from "@/server/errors";
 import type { SessionUser } from "@/server/auth/session";
 import { cashfreeEnv, createCashfreeOrder, fetchCashfreeOrder, fetchCashfreePayments, isCashfreeLive, toPaise } from "@/server/integrations/cashfree";
@@ -75,7 +75,7 @@ export async function startPlanPayment(user: SessionUser, plan: string): Promise
     orderId: gatewayOrderId,
     amountPaise: charge.total,
     customer: { id: `shop_${shop.id}`, phone: owner?.phone ?? shop.contactPhone, name: owner?.name ?? shop.name, email: owner?.email ?? null },
-    returnUrl: `${appUrl}/shop/plan?payment=return&order=${gatewayOrderId}`,
+    returnUrl: `${partnerUrl()}/shop/plan?payment=return&order=${gatewayOrderId}`,
     notifyUrl: appUrl.startsWith("https://") ? `${appUrl}/api/v1/webhooks/cashfree` : undefined,
     note: `${def.name} plan for ${shop.name} (incl. GST)`,
   });

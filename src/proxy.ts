@@ -16,9 +16,44 @@ const RULES: { prefix: string; roles: Role[]; login: string }[] = [
   { prefix: "/account", roles: ["CUSTOMER"], login: "/login" },
 ];
 
+/** Partner pages: on the customer site these move to the partner site (when one is set). */
+const PARTNER_AREA = ["/login/staff", "/partner-signup", "/rider-signup", "/agreement", "/shop", "/dealer", "/admin", "/rider"];
+const hostOf = (u: string | undefined) => {
+  try {
+    return u ? new URL(u).host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Two addresses, one app: APP_URL is the customer site (thedukaanexpress.com), PARTNER_URL the partner site
+ * (partner.thedukaanexpress.com). Any other host (the Azure address the mobile apps use, localhost) serves
+ * everything as before.
+ */
+function siteRedirect(req: NextRequest, pathname: string, search: string): string | null {
+  const partner = hostOf(process.env.PARTNER_URL);
+  const main = hostOf(process.env.APP_URL);
+  if (!partner || !main || partner === main) return null;
+  const host = (req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "").split(",")[0].trim().toLowerCase();
+  const inPartnerArea = PARTNER_AREA.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  if ((host === main || host === `www.${main}`) && inPartnerArea) return `${process.env.PARTNER_URL!.replace(/\/$/, "")}${pathname}${search}`;
+  if (host === `www.${main}`) return `${process.env.APP_URL!.replace(/\/$/, "")}${pathname}${search}`;
+  return null;
+}
+
 export async function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
+  const moved = siteRedirect(req, pathname, search);
+  if (moved) return NextResponse.redirect(moved, 308);
   const session = await verifySession(req.cookies.get(SESSION_COOKIE)?.value);
+
+  // The partner site opens on the staff login (or the signed-in partner's home).
+  const partnerHost = hostOf(process.env.PARTNER_URL);
+  const host = (req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "").split(",")[0].trim().toLowerCase();
+  if (pathname === "/" && partnerHost && host === partnerHost && partnerHost !== hostOf(process.env.APP_URL)) {
+    return NextResponse.redirect(new URL(session ? HOME[session.role] : "/login/staff", process.env.PARTNER_URL));
+  }
 
   if (pathname === "/login" || pathname === "/login/staff" || pathname === "/signup" || pathname === "/rider-signup" || pathname === "/partner-signup") {
     if (session) return NextResponse.redirect(new URL(HOME[session.role], req.url));

@@ -9,7 +9,8 @@ const blank = z
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
-  APP_URL: z.string().default("http://localhost:3000"),
+  APP_URL: z.string().default("http://localhost:3000"), // the customer site, e.g. https://thedukaanexpress.com
+  PARTNER_URL: blank, // the partner site (staff login, shop / dealer / admin panels), e.g. https://partner.thedukaanexpress.com
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   SESSION_TTL_HOURS: z.coerce.number().int().positive().default(168),
   FIELD_ENCRYPTION_KEY: blank, // optional; bank account numbers are encrypted with a key derived from this (or JWT_SECRET)
@@ -59,6 +60,9 @@ export function env(): Env {
 }
 
 /** Which integrations run against real providers vs. isolated sandbox mocks. */
+/** Where partners sign in and work; the customer site when no separate partner address is set. */
+export const partnerUrl = () => (env().PARTNER_URL ?? env().APP_URL).replace(/\/$/, "");
+
 export function integrationModes() {
   const e = env();
   return {

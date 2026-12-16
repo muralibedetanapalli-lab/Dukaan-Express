@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { db } from "@/server/db";
-import { env } from "@/server/env";
+import { env, partnerUrl } from "@/server/env";
 import { AppError, badRequest, conflict, forbidden, notFound } from "@/server/errors";
 import type { SessionUser } from "@/server/auth/session";
 import {
@@ -325,7 +325,7 @@ export async function startBulkPayment(user: SessionUser, id: string): Promise<C
     orderId: gatewayOrderId,
     amountPaise: o.total,
     customer: { id: `shop_${buyer.id}`, phone: buyer.contactPhone, name: buyer.name, email: buyer.owner?.user.email ?? null },
-    returnUrl: `${appUrl}/shop/bulk/orders/${o.id}?payment=return`,
+    returnUrl: `${partnerUrl()}/shop/bulk/orders/${o.id}?payment=return`,
     notifyUrl: appUrl.startsWith("https://") ? `${appUrl}/api/v1/webhooks/cashfree` : undefined,
     note: `Bulk order ${o.number}`,
   });

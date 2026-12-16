@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { db } from "@/server/db";
-import { env, integrationModes } from "@/server/env";
+import { env, integrationModes, partnerUrl } from "@/server/env";
 import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
 import { sha256 } from "@/server/auth/password";
 import type { SessionUser } from "@/server/auth/session";
@@ -78,6 +78,7 @@ export type AgreementTerms = {
 const actorOf = (u: SessionUser) => ({ id: u.id, role: u.role });
 const hashToken = (t: string) => sha256(`agreement:${t}`);
 const appUrl = () => env().APP_URL.replace(/\/$/, "");
+const partnerSite = () => partnerUrl();
 const fmtDay = (d: Date | string) =>
   new Date(d).toLocaleDateString("en-IN", {
     day: "numeric",
@@ -487,10 +488,10 @@ function signedEmail(t: AgreementTerms, when: Date) {
     brand,
     `<tr><td style="padding-top:16px;font-size:20px;font-weight:bold">Agreement signed. Your shop is live!</td></tr>
 <tr><td style="padding-top:8px;font-size:15px;line-height:1.5;color:#444">Thanks ${escapeHtml(t.owner.name)}. You signed the seller agreement for <b>${escapeHtml(t.shop.name)}</b> on ${escapeHtml(fmtWhen(when))}. Your signed copy is attached.</td></tr>
-<tr><td style="padding:22px 0" align="center"><a href="${escapeHtml(appUrl())}/login/staff?next=/shop" style="display:inline-block;background:#047857;color:#ffffff;text-decoration:none;font-weight:bold;font-size:16px;padding:14px 28px;border-radius:10px">Open shop panel</a></td></tr>
+<tr><td style="padding:22px 0" align="center"><a href="${escapeHtml(partnerSite())}/login/staff?next=/shop" style="display:inline-block;background:#047857;color:#ffffff;text-decoration:none;font-weight:bold;font-size:16px;padding:14px 28px;border-radius:10px">Open shop panel</a></td></tr>
 <tr><td style="font-size:13px;color:#666;line-height:1.5">Next: add your products and your bank account for payouts. Agreement no. ${escapeHtml(t.number)}.</td></tr>`,
   );
-  const text = `Agreement signed. Your shop is live!\n\nYou signed the ${brand} seller agreement for "${t.shop.name}" on ${fmtWhen(when)}. Your signed copy is attached.\n\nOpen the shop panel: ${appUrl()}/login/staff?next=/shop\n\n- ${brand}`;
+  const text = `Agreement signed. Your shop is live!\n\nYou signed the ${brand} seller agreement for "${t.shop.name}" on ${fmtWhen(when)}. Your signed copy is attached.\n\nOpen the shop panel: ${partnerSite()}/login/staff?next=/shop\n\n- ${brand}`;
   return {
     subject: `Signed: your ${brand} seller agreement (${t.number})`,
     html,
@@ -578,7 +579,7 @@ export async function previewAgreementPdf(actor: SessionUser, shopId: string) {
 }
 
 async function emailAgreement(terms: AgreementTerms, token: string) {
-  const link = `${appUrl()}/agreement/${token}`;
+  const link = `${partnerSite()}/agreement/${token}`;
   let sent = true;
   try {
     const pdf = await agreementPdf(terms, null);

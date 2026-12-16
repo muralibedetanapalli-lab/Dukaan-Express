@@ -1,6 +1,6 @@
 import "server-only";
 import { db } from "@/server/db";
-import { env } from "@/server/env";
+import { env, partnerUrl } from "@/server/env";
 import { decryptField, encryptField } from "@/server/crypto";
 import { escapeHtml, sendEmail } from "@/server/integrations/email";
 import { getSettings } from "./settings";
@@ -60,7 +60,7 @@ const COPY: Record<Role, { app: string; heading: (brand: string) => string; intr
 
 export function welcomeEmail(o: { brand: string; role: Role; name: string; email: string; phone: string | null; password: string | null; support: string }) {
   const c = COPY[o.role];
-  const login = `${env().APP_URL.replace(/\/$/, "")}/login/staff`;
+  const login = `${partnerUrl()}/login/staff`;
   const rows: [string, string][] = [
     ["Sign-in email", o.email],
     ...(o.phone ? ([["Mobile", o.phone]] as [string, string][]) : []),
