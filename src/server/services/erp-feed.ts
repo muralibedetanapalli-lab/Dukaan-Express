@@ -6,7 +6,9 @@ import { db } from "@/server/db";
  * ERP_API_KEY. Two feeds:
  *   parties — shops, shop owners, dealers, riders and customers (become CRM contacts/companies)
  *   events  — money events (delivered orders, refunds, shop settlements, dealer payouts,
- *             rider withdrawals, rider wallet adjustments) that become journal entries
+ *             rider withdrawals, rider wallet adjustments) that become journal entries, plus plan events:
+ *             plan.free_started (an organization signed up on Free → a ₹0 subscription in the CRM) and
+ *             plan.purchased (a paid Standard / Pro year → GST invoice + receipt, which opens the subscription)
  * Each feed walks its sources one after another, each ordered by (timestamp, id), and returns an
  * opaque cursor holding a position per source. Items may be re-sent; the ERP is idempotent.
  * Money is integer paise.
@@ -325,6 +327,55 @@ export async function eventsFeed(cursor: string | null | undefined, limit: numbe
           pos: [iso(e.createdAt), e.id] as Pos,
           item: { id: `rider_wallet.adjustment:${e.id}`, type: "rider_wallet.adjustment", occurredAt: iso(e.createdAt), data: { entryId: e.id, riderId: e.riderId, amount: e.amount, note: e.note } },
         }));
+      },
+    },
+    {
+      // Organizations that signed up themselves start on the Free plan.
+      key: "plan.free_started",
+      fetch: async (pos, take) => {
+        const rows = await db.shop.findMany({ where: { selfSignup: true, ...after(pos, "createdAt") }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take, select: { id: true, name: true, createdAt: true } });
+        return rows.map((s) => ({
+          pos: [iso(s.createdAt), s.id] as Pos,
+          item: { id: `plan.free_started:${s.id}`, type: "plan.free_started", occurredAt: iso(s.createdAt), data: { shopId: s.id, shopName: s.name, plan: "FREE", startedOn: iso(s.createdAt) } },
+        }));
+      },
+    },
+    {
+      key: "plan.purchased",
+      fetch: async (pos, take) => {
+        const rows = await db.planPurchase.findMany({
+          where: { status: "PAID", paidAt: { not: null }, ...after(pos, "paidAt") },
+          orderBy: [{ paidAt: "asc" }, { id: "asc" }],
+          take,
+          include: { shop: { select: { name: true } } },
+        });
+        return rows.map((p) => {
+          // Older rows (before GST was split out) were charged a flat amount.
+          const base = p.baseAmount || p.amount;
+          const gst = p.baseAmount ? p.gstAmount : 0;
+          return {
+            pos: [iso(p.paidAt!), p.id] as Pos,
+            item: {
+              id: `plan.purchased:${p.id}`,
+              type: "plan.purchased",
+              occurredAt: iso(p.paidAt!),
+              data: {
+                purchaseId: p.id,
+                shopId: p.shopId,
+                shopName: p.shop.name,
+                plan: p.plan,
+                baseAmount: base,
+                gstAmount: gst,
+                gstRateBps: gst ? 1800 : 0,
+                total: p.amount,
+                periodFrom: iso(p.validFrom ?? p.paidAt!),
+                periodTo: p.validUntil ? iso(p.validUntil) : null,
+                gatewayOrderId: p.gatewayOrderId,
+                gatewayPaymentId: p.gatewayPaymentId,
+              },
+            },
+          };
+        });
       },
     },
   ];

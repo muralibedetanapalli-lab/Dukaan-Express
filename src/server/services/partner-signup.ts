@@ -1,4 +1,5 @@
 import "server-only";
+import { pushToErp } from "@/server/integrations/erp-push";
 import { z } from "zod";
 import { db } from "@/server/db";
 import { badRequest, conflict } from "@/server/errors";
@@ -103,5 +104,7 @@ export async function signupPartner(input: z.infer<typeof zPartnerSignup>, ip: s
     link: `/admin/shops/${shop.id}`,
   }).catch(() => undefined);
   await sendWelcome(user.id, null).catch(() => undefined);
+  // Add the organization (and its Free subscription) to Veloft One's CRM straight away.
+  pushToErp("organization signed up");
   return { user, shop };
 }

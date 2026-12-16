@@ -6,7 +6,8 @@ import { AppError, badRequest, conflict, notFound } from "@/server/errors";
 import type { SessionUser } from "@/server/auth/session";
 import { cashfreeEnv, createCashfreeOrder, fetchCashfreeOrder, fetchCashfreePayments, isCashfreeLive, toPaise } from "@/server/integrations/cashfree";
 import { formatINR } from "@/lib/money";
-import { PLANS, planRank, type PlanKey } from "@/lib/plans";
+import { PLANS, planCharge, planRank, type PlanKey } from "@/lib/plans";
+import { pushToErp } from "@/server/integrations/erp-push";
 import { audit } from "./audit";
 import { activeShopFor } from "./inventory";
 import { notifyAdmins, notifyShop } from "./notification";
@@ -38,6 +39,7 @@ export async function startPlanPayment(user: SessionUser, plan: string): Promise
   if (planRank(current) > planRank(plan)) throw conflict(`You're on ${PLANS[current as PlanKey].name}, which already includes everything in ${PLANS[plan].name}.`);
 
   const def = PLANS[plan];
+  const charge = planCharge(plan); // price + 18% GST
   const live = isCashfreeLive();
   const settings = await getSettings();
   const options = (gatewayOrderId: string, paymentSessionId: string): CheckoutOptions => ({
@@ -45,7 +47,7 @@ export async function startPlanPayment(user: SessionUser, plan: string): Promise
     cashfreeMode: cashfreeEnv(),
     paymentSessionId,
     gatewayOrderId,
-    amount: def.pricePerYear,
+    amount: charge.total,
     currency: "INR",
     orderNumber: `${def.name} plan, 1 year`,
     name: settings.platform.name,
@@ -53,7 +55,7 @@ export async function startPlanPayment(user: SessionUser, plan: string): Promise
 
   // Reuse an open attempt for the same plan (e.g. the owner closed Checkout and tried again).
   const open = await db.planPurchase.findFirst({
-    where: { shopId: shop.id, plan, status: { in: ["PENDING", "FAILED"] }, amount: def.pricePerYear, createdAt: { gt: new Date(Date.now() - 6 * 3600_000) } },
+    where: { shopId: shop.id, plan, status: { in: ["PENDING", "FAILED"] }, amount: charge.total, createdAt: { gt: new Date(Date.now() - 6 * 3600_000) } },
     orderBy: { createdAt: "desc" },
   });
   if (open && live !== isMock(open.gatewayOrderId)) {
@@ -71,13 +73,13 @@ export async function startPlanPayment(user: SessionUser, plan: string): Promise
   const owner = await db.user.findUnique({ where: { id: user.id }, select: { email: true, phone: true, name: true } });
   const cf = await createCashfreeOrder({
     orderId: gatewayOrderId,
-    amountPaise: def.pricePerYear,
+    amountPaise: charge.total,
     customer: { id: `shop_${shop.id}`, phone: owner?.phone ?? shop.contactPhone, name: owner?.name ?? shop.name, email: owner?.email ?? null },
     returnUrl: `${appUrl}/shop/plan?payment=return&order=${gatewayOrderId}`,
     notifyUrl: appUrl.startsWith("https://") ? `${appUrl}/api/v1/webhooks/cashfree` : undefined,
-    note: `${def.name} plan for ${shop.name}`,
+    note: `${def.name} plan for ${shop.name} (incl. GST)`,
   });
-  await db.planPurchase.create({ data: { shopId: shop.id, plan, amount: def.pricePerYear, gatewayOrderId, createdById: user.id } });
+  await db.planPurchase.create({ data: { shopId: shop.id, plan, amount: charge.total, baseAmount: charge.base, gstAmount: charge.gst, gatewayOrderId, createdById: user.id } });
   return options(gatewayOrderId, cf.payment_session_id);
 }
 
@@ -96,7 +98,7 @@ export async function markPlanPaid(purchaseId: string, gatewayPaymentId: string)
   const validUntil = oneYearFrom(from);
   await db.$transaction([
     db.shop.update({ where: { id: p.shopId }, data: { ...planSettings(plan), planValidUntil: validUntil } }),
-    db.planPurchase.update({ where: { id: p.id }, data: { validUntil } }),
+    db.planPurchase.update({ where: { id: p.id }, data: { validFrom: from, validUntil } }),
   ]);
   const until = validUntil.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
   await notifyShop(p.shopId, {
@@ -112,6 +114,8 @@ export async function markPlanPaid(purchaseId: string, gatewayPaymentId: string)
     link: `/admin/shops/${p.shopId}`,
   }).catch(() => undefined);
   await audit({ id: null, role: "SYSTEM" }, "shop.plan_paid", "Shop", p.shopId, { after: { plan, amount: p.amount, validUntil, gatewayPaymentId } });
+  // Veloft One books the invoice and the subscription; ask it to sync now rather than at its next scheduled run.
+  pushToErp("plan paid");
 }
 
 /** Ask Cashfree how the latest attempt ended. */
@@ -178,6 +182,6 @@ export async function planPurchases(shopId: string) {
     where: { shopId, status: "PAID" },
     orderBy: { paidAt: "desc" },
     take: 10,
-    select: { id: true, plan: true, amount: true, paidAt: true, validUntil: true },
+    select: { id: true, plan: true, amount: true, gstAmount: true, paidAt: true, validUntil: true },
   });
 }

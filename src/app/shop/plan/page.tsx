@@ -83,7 +83,8 @@ export default async function PlanPage({ searchParams }: { searchParams: Promise
                   <Check className="size-4 text-emerald-600" /> {h.plan === "PRO" ? "Pro" : "Standard"} plan, 1 year
                 </span>
                 <span className="text-muted-foreground">
-                  ₹{(h.amount / 100).toLocaleString("en-IN")} · paid {h.paidAt?.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}
+                  ₹{(h.amount / 100).toLocaleString("en-IN")}
+                  {h.gstAmount > 0 ? " incl. GST" : ""} · paid {h.paidAt?.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}
                   {h.validUntil && ` · until ${h.validUntil.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}`}
                 </span>
               </div>

@@ -1368,11 +1368,14 @@ model PlanPurchase {
   shopId           String
   shop             Shop               @relation(fields: [shopId], references: [id], onDelete: Cascade)
   plan             ShopPlan
-  amount           Int // paise
+  amount           Int // paise charged, GST included
+  baseAmount       Int                @default(0) // before GST
+  gstAmount        Int                @default(0)
   status           PlanPurchaseStatus @default(PENDING)
   gatewayOrderId   String             @unique
   gatewayPaymentId String?
   paidAt           DateTime?
+  validFrom        DateTime? // the term this purchase paid for
   validUntil       DateTime? // the plan's end date this purchase set
   createdById      String?
   createdAt        DateTime           @default(now())

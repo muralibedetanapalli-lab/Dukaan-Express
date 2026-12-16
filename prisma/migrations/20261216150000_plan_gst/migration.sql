@@ -1,0 +1,6 @@
+
+-- AlterTable
+ALTER TABLE "PlanPurchase" ADD COLUMN     "baseAmount" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN     "gstAmount" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN     "validFrom" TIMESTAMP(3);
+

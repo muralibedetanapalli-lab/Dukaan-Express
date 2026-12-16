@@ -35,7 +35,7 @@ describe("yearly plans", () => {
     await expect(addBranch(owner, { name: "Second" })).rejects.toMatchObject({ status: 403 });
 
     const opts = await startPlanPayment(owner, "STANDARD");
-    expect(opts).toMatchObject({ mode: "sandbox", amount: 6000_00 });
+    expect(opts).toMatchObject({ mode: "sandbox", amount: 7080_00 }); // ₹6,000 + 18% GST
     // Starting again reuses the open attempt.
     expect((await startPlanPayment(owner, "STANDARD")).gatewayOrderId).toBe(opts.gatewayOrderId);
     expect(await verifyPlanPayment(owner, { gatewayOrderId: opts.gatewayOrderId, sandboxOutcome: "failure" })).toMatchObject({ outcome: "failed" });
@@ -85,7 +85,7 @@ describe("yearly plans", () => {
     const o = await startPlanPayment(owner, "PRO");
     const body = JSON.stringify({
       type: "PAYMENT_SUCCESS_WEBHOOK",
-      data: { order: { order_id: o.gatewayOrderId, order_amount: 12000 }, payment: { cf_payment_id: 777, payment_status: "SUCCESS", payment_amount: 12000 } },
+      data: { order: { order_id: o.gatewayOrderId, order_amount: 14160 }, payment: { cf_payment_id: 777, payment_status: "SUCCESS", payment_amount: 14160 } },
     });
     await handleCashfreeWebhook(body, sign("1731300000", body), "1731300000", "plan-evt-1");
     expect(await db.shop.findUniqueOrThrow({ where: { id: f.shop.id } })).toMatchObject({ plan: "PRO" });
@@ -93,5 +93,26 @@ describe("yearly plans", () => {
 
     await db.shop.update({ where: { id: f.shop.id }, data: { plan: "PAID" } });
     await expect(startPlanPayment(owner, "PRO")).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe("plans in the Veloft One feed", () => {
+  beforeEach(resetDb);
+
+  it("sends a Free start for self-signup organizations and a purchase with base, GST and term", async () => {
+    const { eventsFeed } = await import("@/server/services/erp-feed");
+    const { f, owner } = await freeShop();
+    await db.shop.update({ where: { id: f.shop.id }, data: { selfSignup: true } });
+    const o = await startPlanPayment(owner, "STANDARD");
+    await verifyPlanPayment(owner, { gatewayOrderId: o.gatewayOrderId, sandboxOutcome: "success" });
+
+    const { items } = await eventsFeed(null, 100);
+    const plan = items.filter((i) => String(i.type).startsWith("plan."));
+    expect(plan.map((i) => i.type)).toEqual(["plan.free_started", "plan.purchased"]);
+    const bought = plan[1] as { data: Record<string, unknown> };
+    expect(bought.data).toMatchObject({ shopId: f.shop.id, plan: "STANDARD", baseAmount: 6000_00, gstAmount: 1080_00, gstRateBps: 1800, total: 7080_00 });
+    const days = (new Date(bought.data.periodTo as string).getTime() - new Date(bought.data.periodFrom as string).getTime()) / 86400_000;
+    expect(days).toBeGreaterThan(364);
+    expect(days).toBeLessThan(367);
   });
 });

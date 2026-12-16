@@ -1,7 +1,9 @@
 /**
  * The plans a shop can pick (shared by the server and the plan screen).
- * Prices are in paise, per year. PAID is the custom plan the team sets up for shops it onboards.
+ * Prices are in paise, per year, before GST (18% is added at checkout). PAID is the custom plan the team sets up
+ * for shops it onboards.
  */
+export const PLAN_GST_BPS = 1800;
 export type PlanKey = "FREE" | "STANDARD" | "PRO";
 export type ShopPlanName = PlanKey | "PAID";
 
@@ -14,7 +16,7 @@ export interface PlanDef {
   key: PlanKey;
   name: string;
   tagline: string;
-  pricePerYear: number; // paise
+  pricePerYear: number; // paise, before GST
   inventory: boolean;
   accounts: boolean;
   maxOutlets: number;
@@ -76,6 +78,13 @@ export const PLANS: Record<PlanKey, PlanDef> = {
     ],
   },
 };
+
+/** What the owner pays for a year: price + 18% GST (paise). */
+export function planCharge(key: PlanKey) {
+  const base = PLANS[key].pricePerYear;
+  const gst = Math.round((base * PLAN_GST_BPS) / 10_000);
+  return { base, gst, total: base + gst };
+}
 
 export const PLAN_ORDER: PlanKey[] = ["FREE", "STANDARD", "PRO"];
 export const isPlanKey = (p: string): p is PlanKey => p === "FREE" || p === "STANDARD" || p === "PRO";

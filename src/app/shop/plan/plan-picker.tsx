@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { usePayment, confirmPayment } from "@/components/customer/payment";
 import { errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
-import { PLANS, PLAN_ORDER, planRank, type PlanKey } from "@/lib/plans";
+import { PLANS, PLAN_ORDER, planCharge, planRank, type PlanKey } from "@/lib/plans";
 import { cn } from "@/lib/utils";
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
@@ -81,8 +81,8 @@ export function PlanPicker({
       : lower
         ? null
         : isCurrent
-          ? `Renew for 1 year · ${formatINR(sel.pricePerYear)}`
-          : `Pay ${formatINR(sel.pricePerYear)} and upgrade`;
+          ? `Renew for 1 year · ${formatINR(planCharge(selected).total)}`
+          : `Pay ${formatINR(planCharge(selected).total)} and upgrade`;
 
   return (
     <div className="space-y-4">
@@ -119,7 +119,7 @@ export function PlanPicker({
               </div>
               <p>
                 <span className="text-2xl font-extrabold">{d.pricePerYear ? formatINR(d.pricePerYear) : "₹0"}</span>
-                <span className="text-sm text-muted-foreground">{d.pricePerYear ? " / year" : " forever"}</span>
+                <span className="text-sm text-muted-foreground">{d.pricePerYear ? " + GST / year" : " forever"}</span>
               </p>
               {k === current && <span className="w-fit rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">Current plan</span>}
               <ul className="grid gap-1.5 text-sm">
@@ -143,6 +143,11 @@ export function PlanPicker({
           In use: {usage.outlets} of {usage.maxOutlets ?? "unlimited"} outlet{usage.maxOutlets === 1 ? "" : "s"} · {usage.staff} of {usage.maxStaff ?? "unlimited"} staff login
           {usage.maxStaff === 1 ? "" : "s"}
           {lower && <span className="block text-foreground">Your {PLANS[current].name} plan already includes everything in {sel.name}.</span>}
+          {selected !== "FREE" && !lower && (
+            <span className="block text-foreground">
+              {formatINR(sel.pricePerYear)} + 18% GST ({formatINR(planCharge(selected).gst)}) = {formatINR(planCharge(selected).total)} for one year. You&apos;ll get a GST invoice in Invoices.
+            </span>
+          )}
           {selected === "PRO" && current === "STANDARD" && <span className="block text-foreground">Pro starts today and runs for one year.</span>}
           {selected === "PRO" && current !== "PRO" && <span className="block text-foreground">Pro features marked &quot;Coming soon&quot; switch on for you as soon as they&apos;re ready.</span>}
         </p>

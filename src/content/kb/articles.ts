@@ -26,7 +26,7 @@ Any shop or restaurant can start billing on Dukaan Express on their own, in a fe
 
 | | Free | Standard | Pro |
 |---|---|---|---|
-| Price | ₹0 | ₹6,000 / year | ₹12,000 / year |
+| Price | ₹0 | ₹6,000 + GST / year | ₹12,000 + GST / year |
 | Counter billing, menu, khata, close day | Yes | Yes | Yes |
 | Inventory management | | Yes | Yes |
 | Accounts: profit & loss, expenses, reports | | Yes | Yes |
@@ -40,8 +40,8 @@ On the Free plan, Inventory and Accounts show a **lock** in the menu; opening th
 
 1. Tap **Free plan · Upgrade** at the bottom of the menu (or **Your plan** in the menu at the top on a phone).
 2. Pick **Standard** or **Pro**.
-3. Tap **Pay and upgrade** and pay with UPI, card or net banking.
-4. The plan switches on as soon as the payment goes through.
+3. Tap **Pay and upgrade** and pay with UPI, card or net banking. You pay the price plus 18% GST (₹7,080 for Standard, ₹14,160 for Pro).
+4. The plan switches on as soon as the payment goes through. The GST invoice appears in **Invoices** shortly after.
 
 - Paid plans run for **one year** from the day you pay. The plan page shows the end date.
 - To **renew**, open the plan page, keep your plan selected and tap **Renew for 1 year**. The new year is added to your current end date.
