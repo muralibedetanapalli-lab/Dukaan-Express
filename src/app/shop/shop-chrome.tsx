@@ -150,9 +150,9 @@ export function ShopChrome({
   }
 
   async function logout() {
-    await api("/auth/logout", { method: "POST" });
-    router.replace("/login/staff");
-    router.refresh();
+    await api("/auth/logout", { method: "POST" }).catch(() => undefined);
+    // A full page load, not an in-app page change: works even if this page came from an older version of the app.
+    window.location.replace("/login/staff");
   }
 
   const isActive = (href: string) => (href === "/shop" ? path === "/shop" : path.startsWith(href));

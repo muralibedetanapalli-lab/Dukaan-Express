@@ -52,9 +52,9 @@ export function AccountClient({
   }
 
   async function logout() {
-    await api("/auth/logout", { method: "POST" });
-    router.replace("/");
-    router.refresh();
+    await api("/auth/logout", { method: "POST" }).catch(() => undefined);
+    // A full page load, not an in-app page change: works even if this page came from an older version of the app.
+    window.location.replace("/");
   }
 
   return (
