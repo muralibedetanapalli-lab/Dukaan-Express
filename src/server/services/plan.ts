@@ -20,11 +20,14 @@ type PlanShop = {
   mode: string;
   moduleInventory: boolean;
   moduleAccounts: boolean;
+  moduleTables?: boolean;
+  moduleKitchen?: boolean;
+  moduleWaiters?: boolean;
   maxOutlets: number | null;
   maxStaff?: number | null;
   planValidUntil?: Date | null;
 };
-export type PlanModule = "inventory" | "accounts";
+export type PlanModule = "inventory" | "accounts" | "tables" | "kitchen" | "waiters";
 
 export function planOf(shop: PlanShop) {
   return {
@@ -32,6 +35,9 @@ export function planOf(shop: PlanShop) {
     free: shop.plan === "FREE",
     inventory: shop.moduleInventory,
     accounts: shop.moduleAccounts,
+    tables: !!shop.moduleTables,
+    kitchen: !!shop.moduleKitchen,
+    waiters: !!shop.moduleWaiters,
     maxOutlets: shop.maxOutlets,
     maxStaff: shop.maxStaff ?? null,
     validUntil: shop.planValidUntil ?? null,
@@ -40,13 +46,21 @@ export function planOf(shop: PlanShop) {
 }
 export type Plan = ReturnType<typeof planOf>;
 
-export const MODULE_NAME: Record<PlanModule, string> = { inventory: "Inventory", accounts: "Accounts (profit & loss)" };
+export const MODULE_NAME: Record<PlanModule, string> = {
+  inventory: "Inventory",
+  accounts: "Accounts (profit & loss)",
+  tables: "Table management",
+  kitchen: "Kitchen KOT",
+  waiters: "Waiter management",
+};
+
+export const hasModule = (shop: PlanShop, m: PlanModule) =>
+  ({ inventory: shop.moduleInventory, accounts: shop.moduleAccounts, tables: !!shop.moduleTables, kitchen: !!shop.moduleKitchen, waiters: !!shop.moduleWaiters })[m];
 
 const upgradeHint = (shop: PlanShop) => (shop.plan === "PAID" ? "Contact Dukaan Express to add it." : "Upgrade your plan on the Your plan page.");
 
 export function requireModule(shop: PlanShop, m: PlanModule) {
-  const on = m === "inventory" ? shop.moduleInventory : shop.moduleAccounts;
-  if (!on) throw forbidden(`${MODULE_NAME[m]} isn't included in your plan. ${upgradeHint(shop)}`);
+  if (!hasModule(shop, m)) throw forbidden(`${MODULE_NAME[m]} isn't included in your plan. ${upgradeHint(shop)}`);
 }
 
 export function requireOutletRoom(shop: PlanShop, outlets: number) {
@@ -67,13 +81,25 @@ export function requireStaffRoom(shop: PlanShop, active: number) {
 /** The modules and limits a yearly plan sets. */
 export function planSettings(plan: PlanKey) {
   const d = PLANS[plan];
-  return { plan, moduleInventory: d.inventory, moduleAccounts: d.accounts, maxOutlets: d.maxOutlets, maxStaff: d.maxStaff };
+  return {
+    plan,
+    moduleInventory: d.inventory,
+    moduleAccounts: d.accounts,
+    moduleTables: d.tables,
+    moduleKitchen: d.kitchen,
+    moduleWaiters: d.waiters,
+    maxOutlets: d.maxOutlets,
+    maxStaff: d.maxStaff,
+  };
 }
 
 export const zShopPlan = z.object({
   plan: z.enum(["FREE", "STANDARD", "PRO", "PAID"]),
   moduleInventory: z.boolean(),
   moduleAccounts: z.boolean(),
+  moduleTables: z.boolean().optional(),
+  moduleKitchen: z.boolean().optional(),
+  moduleWaiters: z.boolean().optional(),
   maxOutlets: z.number().int().min(1).max(50).nullable(),
   maxStaff: z.number().int().min(0).max(500).nullable().optional(),
   /** STANDARD / PRO: the last day of the plan (YYYY-MM-DD). Empty = one year from today. */
@@ -92,7 +118,7 @@ export const oneYearFrom = (d: Date) => {
 export async function setShopPlan(actor: SessionUser, shopId: string, input: z.infer<typeof zShopPlan>) {
   const before = await db.shop.findFirst({
     where: { id: shopId, deletedAt: null },
-    select: { plan: true, moduleInventory: true, moduleAccounts: true, maxOutlets: true, maxStaff: true, planValidUntil: true, mode: true },
+    select: { plan: true, moduleInventory: true, moduleAccounts: true, moduleTables: true, moduleKitchen: true, moduleWaiters: true, maxOutlets: true, maxStaff: true, planValidUntil: true, mode: true },
   });
   if (!before) throw notFound("Shop");
   const yearly = input.plan === "STANDARD" || input.plan === "PRO";
@@ -101,13 +127,27 @@ export async function setShopPlan(actor: SessionUser, shopId: string, input: z.i
     plan: input.plan,
     moduleInventory: input.moduleInventory,
     moduleAccounts: input.moduleAccounts,
+    moduleTables: input.moduleTables ?? before.moduleTables,
+    moduleKitchen: input.moduleKitchen ?? before.moduleKitchen,
+    // Waiters take table orders: no tables, no waiters.
+    moduleWaiters: (input.moduleWaiters ?? before.moduleWaiters) && (input.moduleTables ?? before.moduleTables),
     maxOutlets: input.maxOutlets,
     maxStaff: input.maxStaff === undefined ? before.maxStaff : input.maxStaff,
     planValidUntil,
   };
   const shop = await db.shop.update({ where: { id: shopId }, data, select: { id: true, name: true, ownerId: true } });
   await audit({ id: actor.id, role: actor.role }, "shop.plan", "Shop", shopId, { before, after: data });
-  const turnedOn = [input.moduleInventory && !before.moduleInventory && "Inventory", input.moduleAccounts && !before.moduleAccounts && "Accounts"].filter(Boolean);
+  const turnedOn = (
+    [
+      ["Inventory", data.moduleInventory, before.moduleInventory],
+      ["Accounts", data.moduleAccounts, before.moduleAccounts],
+      ["Table management", data.moduleTables, before.moduleTables],
+      ["Kitchen KOT", data.moduleKitchen, before.moduleKitchen],
+      ["Waiter management", data.moduleWaiters, before.moduleWaiters],
+    ] as const
+  )
+    .filter(([, now, was]) => now && !was)
+    .map(([n]) => n);
   if (turnedOn.length) {
     await notifyShop(shopId, { type: "SHOP", title: "New add-on switched on", body: `${turnedOn.join(" and ")} ${turnedOn.length > 1 ? "are" : "is"} now available for ${shop.name}.`, link: "/shop/plan" }).catch(() => undefined);
   }

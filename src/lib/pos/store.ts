@@ -22,6 +22,8 @@ export type QueuedBill = {
   khata?: { customerId: string | null; name: string; phone: string | null; paidNow: number; paidMode: "CASH" | "UPI" } | null;
   customerName: string | null;
   customerPhone: string | null;
+  /** Billing a table's running order: the server closes the order when this bill syncs. */
+  tableOrderId?: string | null;
   // local only
   subtotal: number;
   total: number;

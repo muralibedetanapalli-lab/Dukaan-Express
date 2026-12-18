@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CloudOff, CloudUpload, Loader2, Minus, Pause, Pencil, Play, Plus, Printer, ReceiptText, ScanLine, Scale, Search, Share2, ShoppingCart, Trash2, UserPlus, Wifi, X } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, CloudOff, CloudUpload, LayoutGrid, Loader2, Minus, Pause, Pencil, Play, Plus, Printer, ReceiptText, ScanLine, Scale, Search, Share2, ShoppingCart, Trash2, UserPlus, Wifi, X } from "lucide-react";
 import QRCode from "qrcode";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -66,8 +68,18 @@ const rupeesToPaise = (s: string) => Math.round((Number(s) || 0) * 100);
 const fmtQty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
 
 /** Counter billing. Works offline once opened: bills are saved on the device and sent when the internet is back. */
-export function Pos({ initial }: { initial: BillingContext }) {
+/** A table's running order being billed here (Table management). */
+export type TableOrderToBill = {
+  id: string;
+  tableName: string;
+  waiterName: string | null;
+  items: { source: string | null; refId: string | null; name: string; variant: string | null; quantity: number; unitPrice: number }[];
+};
+
+export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = null }: { initial: BillingContext; tableOrder?: TableOrderToBill | null; tableError?: string | null }) {
+  const router = useRouter();
   const [ctx, setCtx] = useState<BillingContext>(initial);
+  const [tableOrder, setTableOrder] = useState<TableOrderToBill | null>(tableOrderIn);
   const shopId = ctx.shop.id;
   // Branch shops: tokens run per branch. (ctx.branch is missing in a context saved by an older version.)
   const tokenKey = ctx.branch?.id ? `${shopId}_${ctx.branch.id}` : shopId;
@@ -90,6 +102,29 @@ export function Pos({ initial }: { initial: BillingContext }) {
   const [dialogKey, setDialogKey] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const syncingRef = useRef(false);
+
+  // Billing a table: start with its order's items (prices as ordered).
+  useEffect(() => {
+    if (tableError) toast.error(tableError);
+    if (!tableOrderIn) return;
+    setLines(
+      tableOrderIn.items.map((i, n) => {
+        const source = i.source === "menu" || i.source === "stock" || i.source === "inv" ? i.source : null;
+        const c = source ? initial.catalog.find((x) => x.id === i.refId && x.source === source) : null;
+        return {
+          key: `table-${n}-${i.refId ?? i.name}`,
+          inventoryId: source ? i.refId : null,
+          source,
+          name: i.name,
+          variant: i.variant,
+          unitPrice: i.unitPrice,
+          quantity: i.quantity,
+          trackStock: c?.trackStock ?? false,
+          stock: c?.stock ?? 0,
+        };
+      }),
+    );
+  }, [tableOrderIn, tableError, initial.catalog]);
 
   // Remember everything needed to bill offline; pick up bills left from an earlier session.
   useEffect(() => {
@@ -319,6 +354,7 @@ export function Pos({ initial }: { initial: BillingContext }) {
       subtotal,
       total: subtotal - p.discount,
       cashierName: ctx.cashier.name,
+      ...(tableOrder ? { tableOrderId: tableOrder.id } : {}),
     };
     const nextQueue = [...loadQueue(shopId), bill];
     saveQueue(shopId, nextQueue);
@@ -365,6 +401,11 @@ export function Pos({ initial }: { initial: BillingContext }) {
     setCharge(false);
     setCartOpen(false);
     setReceipt(r);
+    if (tableOrder) {
+      toast.success(`${tableOrder.tableName} billed. The table is free once the bill syncs.`);
+      setTableOrder(null);
+      router.replace("/shop/billing");
+    }
     void sync();
     const printer = loadPrinter();
     if (printer.autoPrint && printer.address && canUseBluetooth()) void print(r);
@@ -420,6 +461,20 @@ export function Pos({ initial }: { initial: BillingContext }) {
     <div className="space-y-3">
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-3">
+      {tableOrder && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-primary bg-primary/5 p-2 text-sm">
+          <LayoutGrid className="size-4 text-primary" />
+          <span className="flex-1 font-semibold">
+            Billing {tableOrder.tableName}
+            {tableOrder.waiterName ? ` · ${tableOrder.waiterName}` : ""}
+          </span>
+          <Button asChild variant="ghost" size="sm">
+            <Link href={`/shop/tables/${tableOrder.id}`}>
+              <ArrowLeft className="size-4" /> Back to the table
+            </Link>
+          </Button>
+        </div>
+      )}
       {/* Connection & sync status */}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {online ? (

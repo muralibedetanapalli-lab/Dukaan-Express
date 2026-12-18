@@ -22,6 +22,10 @@ export interface SessionUser {
   /** Outlet staff: what their login can do (owners can do everything). */
   staffCanBill: boolean;
   staffCanStock: boolean;
+  /** Waiter login: takes table orders. */
+  staffCanWait: boolean;
+  /** Kitchen login: works the kitchen screen (KOT). */
+  staffCanKitchen: boolean;
 }
 
 /** Resolve the current user from the session cookie (validated against the DB). */
@@ -40,7 +44,7 @@ export async function resolveToken(token: string | undefined): Promise<SessionUs
       shopOwner: { select: { id: true } },
       dealer: { select: { id: true } },
       rider: { select: { id: true } },
-      shopStaff: { select: { shopId: true, branchId: true, canBill: true, canStock: true } },
+      shopStaff: { select: { shopId: true, branchId: true, canBill: true, canStock: true, canWait: true, canKitchen: true } },
     },
   });
   if (!user || user.deletedAt || user.status !== "ACTIVE") return null;
@@ -59,6 +63,8 @@ export async function resolveToken(token: string | undefined): Promise<SessionUs
     cashierBranchId: user.shopStaff?.branchId ?? null,
     staffCanBill: user.shopStaff?.canBill ?? false,
     staffCanStock: user.shopStaff?.canStock ?? false,
+    staffCanWait: user.shopStaff?.canWait ?? false,
+    staffCanKitchen: user.shopStaff?.canKitchen ?? false,
   };
 }
 

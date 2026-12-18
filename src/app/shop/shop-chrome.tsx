@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowLeftRight, BookOpen, Boxes, Calculator, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, Warehouse } from "lucide-react";
+import { ArrowLeftRight, BookOpen, Boxes, Calculator, ChefHat, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, LayoutGrid, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, UserRound, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,10 @@ const ITEMS = {
   // Invoices from Dukaan Express (Veloft) to the shop, read from Veloft One.
   invoices: { href: "/shop/invoices", label: "Invoices", icon: FileText },
   settings: { href: "/shop/settings", label: "Settings", icon: Settings },
+  // Restaurant modules (Pro or custom plans).
+  tables: { href: "/shop/tables", label: "Tables", icon: LayoutGrid },
+  kitchen: { href: "/shop/kitchen", label: "Kitchen", icon: ChefHat },
+  waiters: { href: "/shop/tables/waiters", label: "Waiters", icon: UserRound },
   // Manuals and how-to guides.
   help: { href: "/shop/help", label: "Knowledge base", icon: BookOpen },
 };
@@ -49,7 +53,7 @@ const MOBILE_SLOTS = 6;
 
 /** Paid modules the shop's plan doesn't include show a lock (their screens explain how to get them). */
 /** `name`: Free / Standard / Pro, shown as a link to the plan screen (absent for custom plans). */
-export type ShopPlanInfo = { free: boolean; inventory: boolean; accounts: boolean; name?: string };
+export type ShopPlanInfo = { free: boolean; inventory: boolean; accounts: boolean; tables?: boolean; kitchen?: boolean; waiters?: boolean; name?: string };
 const LOCKS: { href: string; key: "inventory" | "accounts" }[] = [
   { href: "/shop/stock", key: "inventory" },
   { href: "/shop/accounts", key: "accounts" },
@@ -59,7 +63,16 @@ const lockedBy = (plan: ShopPlanInfo, href: string) => LOCKS.some((l) => href.st
 type Link_ = { href: string; label: string; icon: (typeof ITEMS)["home"]["icon"]; exact?: boolean };
 /** Web sidebar: billing screens are listed in it instead of as tabs. */
 /** What an outlet staff login can open: billing, inventory (e.g. a central kitchen), or both. */
-export type StaffAccess = { bill: boolean; stock: boolean };
+export type StaffAccess = { bill: boolean; stock: boolean; wait?: boolean; kitchen?: boolean };
+
+/** Restaurant screens this person can open (owners see Waiters too). */
+function restaurantLinks(plan: ShopPlanInfo, who: "owner" | "counter" | "waiter" | "kitchen"): Link_[] {
+  const out: Link_[] = [];
+  if (plan.tables && who !== "kitchen") out.push({ ...ITEMS.tables, exact: true });
+  if (plan.kitchen && who !== "waiter") out.push(ITEMS.kitchen);
+  if (plan.tables && plan.waiters && who === "owner") out.push(ITEMS.waiters);
+  return out;
+}
 
 /** Inventory screens for staff whose login includes it. */
 const staffStock = (multiBranch: boolean): Link_[] => (multiBranch ? [{ ...ITEMS.stock, exact: true }, ITEMS.transfers] : [ITEMS.stock]);
@@ -69,7 +82,10 @@ function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch
     billingLinks(owner, ownMenu, transfers, plan.accounts).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
   if (cashier) {
     const stock = staff.stock && plan.inventory;
+    const restaurant = restaurantLinks(plan, staff.bill ? "counter" : staff.wait ? "waiter" : staff.kitchen ? "kitchen" : "counter");
+    const showRestaurant = restaurant.length > 0 && (staff.bill || staff.wait || staff.kitchen);
     return [
+      ...(showRestaurant ? [{ title: "Restaurant", items: restaurant }] : []),
       ...(staff.bill ? [{ title: stock ? "Billing" : undefined, items: billing(false, multiBranch && plan.inventory && !stock) }] : []),
       ...(stock ? [{ title: staff.bill ? "Inventory" : undefined, items: staffStock(multiBranch) }] : []),
       { title: "Help", items: [ITEMS.help] },
@@ -77,12 +93,14 @@ function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch
   }
   const online = [{ ...ITEMS.home, exact: true }, ITEMS.orders, ITEMS.inventory, ITEMS.bulk, ITEMS.earnings];
   if (mode === "ONLINE") return [{ items: online }, { items: [ITEMS.invoices, ITEMS.settings, ITEMS.help] }];
+  const restaurant = restaurantLinks(plan, "owner");
   if (mode === "BILLING") {
     const stock = multiBranch ? [{ ...ITEMS.stock, exact: true }, ITEMS.transfers] : [ITEMS.stock];
-    return [{ title: "Billing", items: billing(true) }, { title: "Shop", items: [...stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings, ITEMS.help] }];
+    return [...(restaurant.length ? [{ title: "Restaurant", items: restaurant }] : []), { title: "Billing", items: billing(true) }, { title: "Shop", items: [...stock, ITEMS.accounts, ITEMS.branches, ITEMS.invoices, ITEMS.settings, ITEMS.help] }];
   }
   return [
     { title: "Online", items: online },
+    ...(restaurant.length ? [{ title: "Restaurant", items: restaurant }] : []),
     { title: "Billing", items: billing(true) },
     { title: "Shop", items: [ITEMS.accounts, ITEMS.invoices, ITEMS.settings, ITEMS.help] },
   ];
@@ -117,8 +135,18 @@ export function ShopChrome({
   const sections = webSections(shop.mode, cashier, !!shop.ownMenu, multiBranch, plan, staff);
   const branchLabel = multiBranch ? branch!.name : null;
   // Staff with inventory get bottom tabs on phones (billing staff use the billing tabs on each billing screen).
-  const staffNav = staff.stock && plan.inventory ? [...(staff.bill ? [ITEMS.billing] : []), ...staffStock(multiBranch)] : [];
-  const nav = cashier ? staffNav : NAV[shop.mode];
+  const staffRestaurant = restaurantLinks(plan, staff.bill ? "counter" : staff.wait ? "waiter" : staff.kitchen ? "kitchen" : "counter");
+  const staffNav =
+    !staff.bill && (staff.wait || staff.kitchen)
+      ? staffRestaurant
+      : staff.stock && plan.inventory
+        ? [...(staff.bill ? [ITEMS.billing, ...staffRestaurant] : []), ...staffStock(multiBranch)]
+        : staffRestaurant.length && staff.bill
+          ? [ITEMS.billing, ...staffRestaurant]
+          : [];
+  // Owners of restaurants get Tables and Kitchen next to Billing on phones.
+  const ownerNav = shop.mode === "ONLINE" ? NAV[shop.mode] : NAV[shop.mode].flatMap((i) => (i === ITEMS.billing ? [i, ...restaurantLinks(plan, "owner").filter((r) => r.href !== ITEMS.waiters.href)] : [i]));
+  const nav = cashier ? staffNav : ownerNav;
   const online = shop.mode !== "BILLING" && !cashier;
   // Phones: up to 6 tabs; with more, the last slot becomes "More".
   const mobileMain = nav.length > MOBILE_SLOTS ? nav.slice(0, MOBILE_SLOTS - 1) : nav;
@@ -174,7 +202,7 @@ export function ShopChrome({
           {!collapsed && (
             <span className="min-w-0">
               <span className="block truncate font-bold leading-tight">{shop.name}</span>
-              <span className="block truncate text-xs opacity-70">{cashier ? `${staff.bill ? "Cashier" : "Kitchen / store"} · ${ownerName}` : ownerName}</span>
+              <span className="block truncate text-xs opacity-70">{cashier ? `${staffRole(staff)} · ${ownerName}` : ownerName}</span>
             </span>
           )}
         </div>
@@ -290,7 +318,7 @@ export function ShopChrome({
                 <span className="block truncate text-sm leading-tight font-bold">{shop.name}</span>
                 <span className="block truncate text-xs text-muted-foreground">
                   {branchLabel ? `${branchLabel} · ` : ""}
-                  {cashier ? `${staff.bill ? "Cashier" : "Kitchen / store"} · ${ownerName}` : ownerName}
+                  {cashier ? `${staffRole(staff)} · ${ownerName}` : ownerName}
                 </span>
               </span>
             </DropdownMenuTrigger>
@@ -413,4 +441,11 @@ export function ShopChrome({
       )}
     </div>
   );
+}
+
+/** What a staff login is called in the header. */
+function staffRole(s: StaffAccess) {
+  if (s.bill) return "Cashier";
+  const parts = [s.wait && "Waiter", s.kitchen && "Kitchen", s.stock && "Store"].filter(Boolean);
+  return parts.length ? parts.join(" / ") : "Staff";
 }

@@ -32,7 +32,8 @@ Any shop or restaurant can start billing on Dukaan Express on their own, in a fe
 | Accounts: profit & loss, expenses, reports | | Yes | Yes |
 | Outlets | 1 | 2 | 5 |
 | Staff logins | 1 | 5 | 20 |
-| Table management, kitchen KOT, table QR, waiters, live order updates, automated WhatsApp bills | | | Coming soon |
+| Table management, kitchen KOT and waiters (see [Tables, kitchen KOT and waiters](kb:restaurant-tables-kot)) | | | Yes |
+| Table QR ordering, live order updates, automated WhatsApp bills | | | Coming soon |
 
 On the Free plan, Inventory and Accounts show a **lock** in the menu; opening them explains what they do and links to the plans.
 
@@ -242,12 +243,61 @@ Turn on **Print automatically after each bill** to print without tapping.
 > Printer not in the list? Pair it in the phone's Bluetooth settings first, and allow Dukaan Partner to use nearby devices.
 `;
 
+const restaurant = `
+For restaurants that serve at tables. Three modules work together: **Table management**, **Kitchen KOT** and **Waiter management**. They come with the **Pro** plan, and the Dukaan Express team can switch them on for a custom plan.
+
+## Set up your tables
+
+1. Open **Restaurant → Tables** and tap **Set up tables**.
+2. Enter how the names start (e.g. **T**), the first number and how many (e.g. T1 to T10), the seats, and an area if you have more than one (e.g. **AC hall**, **Garden**).
+3. Tap **Add**. Use the pencil to rename a table or change its seats; the bin removes a table that has no running order.
+
+Each outlet has its own tables.
+
+## Take an order
+
+1. Tap a free table, choose the number of guests (and, at the counter, the waiter), then **Open and take order**.
+2. Tap items on the menu. Tap a new item on the order to add a note for the kitchen, like *less spicy*.
+3. Tap **Send to kitchen**. The items go to the kitchen screen as a numbered **KOT** (kitchen order ticket). Tap **Print** on the message to print it.
+4. Add more items at any time and send them again: each send is a new KOT.
+
+For a parcel, tap **Takeaway** on the Tables screen.
+
+Without the Kitchen KOT module, the button is **Add to order** and there's no kitchen screen.
+
+## On the Tables screen
+
+- **Free** tables have a dashed border. A **green** table has a running order with its total, time open, guests and waiter.
+- A table that **flashes amber** has food ready to serve.
+- Tap a running table to open its order. From **⋮** you can **move** it to a free table, change the waiter (counter) or cancel it (counter, with a reason once food was sent).
+
+## The kitchen screen
+
+**Restaurant → Kitchen** shows tickets in three columns: **New**, **Cooking** and **Ready to serve**, oldest first, with the minutes waiting (amber after 10, red after 20).
+
+- Tap **Start cooking**, then **Ready**. The waiter's table turns amber.
+- The waiter taps **Served** on the table's order.
+- A new ticket **beeps**. Turn on **Auto-print** to print every new ticket on the kitchen printer.
+- An item cancelled after it was sent stays on the ticket, struck out.
+
+## Bill a table
+
+At the counter, open the table and tap **Bill**. The billing screen opens with the table's items: collect the payment as usual (cash, UPI, card or khata). When the bill is saved, the table becomes free.
+
+## Waiters
+
+1. Go to **Billing → Staff logins**, add a login and choose **Waiter** (or **Kitchen** for the kitchen screen).
+2. A waiter sees only **Tables** on their phone. They open tables, take orders and send them, but can't bill or cancel food already sent.
+3. **Restaurant → Waiters** shows each waiter's tables, guests and billed sales for a day.
+`;
+
 export const KB_ARTICLES: KbArticle[] = [
   { slug: "start-billing-free", title: "Sign up your organization", summary: "Sign up yourself, then choose Free, Standard or Pro.", group: "Getting started", for: ["owner", "dealer"], minutes: 2, body: startBillingFree },
   { slug: "counter-billing", title: "Counter billing", summary: "Make bills, UPI QR, weights, hold bills, offline billing and receipts.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 4, body: counterBilling },
   { slug: "khata", title: "Khata (customer credit)", summary: "Customers who buy now and pay later: bills, payments, statements, reminders.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 3, body: khata },
   { slug: "close-day-and-reports", title: "Close day and reports", summary: "Count the cash, record expenses, and download reports as Excel or PDF.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: closeDay },
   { slug: "printer", title: "Bluetooth bill printer", summary: "Pair the printer, test it, and set the logo, tokens and UPI QR.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: printer },
+  { slug: "restaurant-tables-kot", title: "Tables, kitchen KOT and waiters", summary: "Set up tables, take orders, send KOTs to the kitchen screen, and bill a table.", group: "Restaurant", for: ["owner", "staff", "dealer"], minutes: 4, body: restaurant },
   { slug: "outlets-and-staff", title: "Outlets, staff logins and a central kitchen", summary: "More than one outlet, and logins for billing only, inventory, or both.", group: "Outlets and stock", for: ["owner", "dealer"], minutes: 3, body: outletsAndStaff },
   { slug: "inventory-and-transfers", title: "Inventory and transfers", summary: "Raw materials and menu items, stock in and out, sending stock to outlets.", group: "Outlets and stock", for: ["owner", "staff", "dealer"], minutes: 4, body: inventory },
   {
@@ -262,6 +312,6 @@ export const KB_ARTICLES: KbArticle[] = [
   },
 ];
 
-export const KB_GROUPS = ["Getting started", "Billing", "Outlets and stock", "Manuals"];
+export const KB_GROUPS = ["Getting started", "Billing", "Restaurant", "Outlets and stock", "Manuals"];
 
 export const articlesFor = (who: KbAudience) => KB_ARTICLES.filter((a) => a.for.includes(who));

@@ -19,6 +19,10 @@ export interface PlanDef {
   pricePerYear: number; // paise, before GST
   inventory: boolean;
   accounts: boolean;
+  /** Restaurant modules: tables, kitchen order tickets (KOT), waiter logins. */
+  tables: boolean;
+  kitchen: boolean;
+  waiters: boolean;
   maxOutlets: number;
   maxStaff: number;
   features: PlanFeature[];
@@ -32,6 +36,9 @@ export const PLANS: Record<PlanKey, PlanDef> = {
     pricePerYear: 0,
     inventory: false,
     accounts: false,
+    tables: false,
+    kitchen: false,
+    waiters: false,
     maxOutlets: 1,
     maxStaff: 1,
     features: [
@@ -48,6 +55,9 @@ export const PLANS: Record<PlanKey, PlanDef> = {
     pricePerYear: 6000_00,
     inventory: true,
     accounts: true,
+    tables: false,
+    kitchen: false,
+    waiters: false,
     maxOutlets: 2,
     maxStaff: 5,
     features: [
@@ -64,16 +74,19 @@ export const PLANS: Record<PlanKey, PlanDef> = {
     pricePerYear: 12000_00,
     inventory: true,
     accounts: true,
+    tables: true,
+    kitchen: true,
+    waiters: true,
     maxOutlets: 5,
     maxStaff: 20,
     features: [
       { text: "Everything in Standard" },
       { text: "5 outlets and 20 staff logins" },
-      { text: "Table management", soon: true },
-      { text: "Kitchen KOT", soon: true },
+      { text: "Table management" },
+      { text: "Kitchen KOT and kitchen screen" },
+      { text: "Waiter management" },
       { text: "Live order updates", soon: true },
       { text: "Table QR ordering", soon: true },
-      { text: "Waiter management", soon: true },
       { text: "Automated WhatsApp bills", soon: true },
     ],
   },

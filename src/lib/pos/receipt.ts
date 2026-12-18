@@ -22,7 +22,7 @@ export type ReceiptBill = {
   paidNow?: number | null;
 };
 
-type Line = { text: string; align?: "left" | "center" | "right"; bold?: boolean; big?: boolean };
+export type Line = { text: string; align?: "left" | "center" | "right"; bold?: boolean; big?: boolean };
 
 const rs = (paise: number) => (paise / 100).toFixed(2);
 const qty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));

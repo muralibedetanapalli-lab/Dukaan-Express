@@ -17,6 +17,8 @@ export default async function StaffPage() {
       branches={branches.length > 1 ? branches.map((b) => ({ key: b.key, name: b.name })) : []}
       current={branch.key}
       inventory={shop.moduleInventory}
+      waiters={shop.moduleWaiters}
+      kitchen={shop.moduleKitchen}
       maxStaff={shop.maxStaff}
     />
   );

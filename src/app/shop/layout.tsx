@@ -36,7 +36,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
     return (
       <ShopChrome
         cashier
-        staff={{ bill: user.staffCanBill, stock: user.staffCanStock }}
+        staff={{ bill: user.staffCanBill, stock: user.staffCanStock, wait: user.staffCanWait, kitchen: user.staffCanKitchen }}
         shop={{
           id: shop.id,
           name: shop.name,
@@ -49,7 +49,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
         }}
         shops={[]}
         ownerName={user.name ?? "Cashier"}
-        plan={{ free: shop.plan === "FREE", inventory: shop.moduleInventory, accounts: shop.moduleAccounts }}
+        plan={{ free: shop.plan === "FREE", inventory: shop.moduleInventory, accounts: shop.moduleAccounts, tables: shop.moduleTables, kitchen: shop.moduleKitchen, waiters: shop.moduleWaiters }}
         branch={await branchFor(shop)}
       >
         {children}
@@ -95,7 +95,15 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
       }}
       shops={shops.map((s) => ({ id: s.id, name: s.name }))}
       ownerName={user.name ?? "Owner"}
-      plan={{ free: shop.plan === "FREE", inventory: shop.moduleInventory, accounts: shop.moduleAccounts, name: shop.plan === "PAID" ? undefined : planLabel(shop.plan) }}
+      plan={{
+        free: shop.plan === "FREE",
+        inventory: shop.moduleInventory,
+        accounts: shop.moduleAccounts,
+        tables: shop.moduleTables,
+        kitchen: shop.moduleKitchen,
+        waiters: shop.moduleWaiters,
+        name: shop.plan === "PAID" ? undefined : planLabel(shop.plan),
+      }}
       branch={await branchFor(shop)}
     >
       {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={sent?.sentTo ?? null} /> : children}

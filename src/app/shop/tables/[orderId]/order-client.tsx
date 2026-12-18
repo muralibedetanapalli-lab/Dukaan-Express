@@ -1,0 +1,496 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, ChefHat, Loader2, Minus, MoreVertical, Plus, Printer, ReceiptText, Search, Send, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { api, errorMessage } from "@/lib/api-client";
+import { formatINR } from "@/lib/money";
+import { printKot, type KotPrint } from "@/lib/pos/kot";
+import { cn } from "@/lib/utils";
+import type { OrderScreen, TableFloor } from "@/server/services/restaurant";
+
+type Item = OrderScreen["catalog"][number];
+type Draft = { key: string; item: Item; quantity: number; note: string };
+
+const KOT_LABEL: Record<string, string> = { NEW: "Sent", PREPARING: "Cooking", READY: "Ready", SERVED: "Served", CANCELLED: "Cancelled" };
+const KOT_TONE: Record<string, string> = {
+  NEW: "bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300",
+  PREPARING: "bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-300",
+  READY: "bg-amber-200 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200",
+  SERVED: "bg-muted text-muted-foreground",
+  CANCELLED: "bg-muted text-muted-foreground line-through",
+};
+
+/**
+ * One table's order. New items are collected on the device, then sent together: as a KOT to the kitchen (Kitchen KOT
+ * module) or straight onto the order. Items already sent show the kitchen's progress. The counter bills it from here.
+ */
+export function OrderClient({ initial }: { initial: OrderScreen }) {
+  const router = useRouter();
+  const [data, setData] = useState(initial);
+  const [draft, setDraft] = useState<Draft[]>([]);
+  const [q, setQ] = useState("");
+  const [cat, setCat] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [noteFor, setNoteFor] = useState<Draft | null>(null);
+  const [dialog, setDialog] = useState<"move" | "waiter" | "cancel" | null>(null);
+  const [mobileTab, setMobileTab] = useState<"menu" | "order">("menu");
+  const o = data.order;
+  const kitchen = data.modules.kitchen;
+
+  const refresh = useCallback(async () => {
+    try {
+      const d = await api<OrderScreen>(`/shop/tables/orders/${initial.order.id}`);
+      if (d.order.status !== "OPEN") {
+        toast.message(d.order.status === "BILLED" ? `${d.order.tableName} was billed` : `${d.order.tableName} was cancelled`);
+        router.replace("/shop/tables");
+        return;
+      }
+      setData(d);
+    } catch {
+      /* keep what we have */
+    }
+  }, [initial.order.id, router]);
+  useEffect(() => {
+    const t = setInterval(() => document.visibilityState === "visible" && void refresh(), 10_000);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  const categories = useMemo(() => [...new Set(data.catalog.map((i) => i.category))], [data.catalog]);
+  const shown = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return data.catalog.filter((i) => (s ? i.name.toLowerCase().includes(s) : !cat || i.category === cat));
+  }, [data.catalog, q, cat]);
+
+  const live = o.items.filter((i) => !i.cancelled);
+  const draftTotal = draft.reduce((s, d) => s + Math.round(d.item.price * d.quantity), 0);
+  const unsentOnServer = live.filter((i) => !i.kot);
+
+  function add(item: Item) {
+    setDraft((d) => {
+      const hit = d.find((x) => x.item.id === item.id && x.item.source === item.source && !x.note);
+      return hit ? d.map((x) => (x === hit ? { ...x, quantity: x.quantity + 1 } : x)) : [...d, { key: `${item.source}:${item.id}:${Date.now()}`, item, quantity: 1, note: "" }];
+    });
+  }
+  const bump = (key: string, by: number) => setDraft((d) => d.flatMap((x) => (x.key !== key ? [x] : x.quantity + by <= 0 ? [] : [{ ...x, quantity: x.quantity + by }])));
+
+  /** Save the new items to the order, then (with the kitchen module) send everything not yet sent as one KOT. */
+  async function send() {
+    if (!draft.length && !unsentOnServer.length) return;
+    setBusy("send");
+    let saved = false;
+    try {
+      if (draft.length) {
+        await api(`/shop/tables/orders/${o.id}/items`, {
+          body: { items: draft.map((d) => ({ source: d.item.source, refId: d.item.id, quantity: d.quantity, note: d.note || null })) },
+        });
+        saved = true;
+      }
+      if (kitchen) {
+        const r = await api<{ kot: KotPrint }>(`/shop/tables/orders/${o.id}/kot`, { method: "POST" });
+        toast.success(`KOT ${r.kot.number} sent to the kitchen`, { action: { label: "Print", onClick: () => printKot(r.kot) } });
+      } else toast.success("Added to the order");
+      await refresh();
+      setDraft([]);
+      setMobileTab("order");
+    } catch (e) {
+      toast.error(errorMessage(e));
+      if (saved) setDraft([]);
+      await refresh();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function changeItem(id: string, quantity: number) {
+    setBusy(id);
+    try {
+      await api(`/shop/tables/orders/${o.id}/items/${id}`, { method: "PATCH", body: { quantity } });
+      await refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function served(kotId: string) {
+    setBusy(kotId);
+    try {
+      await api(`/shop/kitchen/${kotId}`, { body: { status: "SERVED" } });
+      await refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function update(body: Record<string, unknown>, done: string) {
+    setBusy("update");
+    try {
+      await api(`/shop/tables/orders/${o.id}`, { method: "PATCH", body });
+      toast.success(done);
+      if (body.action === "cancel") return router.replace("/shop/tables");
+      setDialog(null);
+      await refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const readyKots = o.kots.filter((k) => k.status === "READY");
+  const sendLabel = kitchen ? "Send to kitchen" : "Add to order";
+
+  const menu = (
+    <Card className="gap-3 p-3">
+      <div className="relative">
+        <Search className="absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the menu" className="pl-8" aria-label="Search the menu" />
+      </div>
+      {!q && categories.length > 1 && (
+        <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 [scrollbar-width:none]">
+          {[null, ...categories].map((c) => (
+            <button
+              key={c ?? "all"}
+              type="button"
+              onClick={() => setCat(c)}
+              className={cn("rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap", cat === c ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground")}
+            >
+              {c ?? "All"}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {shown.map((i) => {
+          const inDraft = draft.filter((d) => d.item.id === i.id && d.item.source === i.source).reduce((s, d) => s + d.quantity, 0);
+          return (
+            <button
+              key={`${i.source}:${i.id}`}
+              type="button"
+              onClick={() => add(i)}
+              className={cn("relative rounded-lg border p-2 text-left text-sm transition hover:border-primary", inDraft && "border-primary bg-primary/5")}
+            >
+              <span className="line-clamp-2 font-semibold">{i.name}</span>
+              <span className="text-xs text-muted-foreground">{formatINR(i.price)}</span>
+              {inDraft > 0 && <span className="absolute top-1 right-1 rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground">{inDraft}</span>}
+            </button>
+          );
+        })}
+        {shown.length === 0 && <p className="col-span-full p-4 text-center text-sm text-muted-foreground">No items match.</p>}
+      </div>
+    </Card>
+  );
+
+  const order = (
+    <Card className="gap-3 p-3">
+      {readyKots.length > 0 && (
+        <div className="space-y-1 rounded-lg border-2 border-amber-500 bg-amber-50 p-2 dark:bg-amber-950/40">
+          {readyKots.map((k) => (
+            <div key={k.id} className="flex items-center gap-2 text-sm">
+              <ChefHat className="size-4 text-amber-700" />
+              <span className="flex-1 font-semibold">KOT {k.number} is ready</span>
+              <Button size="sm" onClick={() => served(k.id)} disabled={busy === k.id}>
+                {busy === k.id && <Loader2 className="size-4 animate-spin" />} Served
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {draft.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs font-semibold text-primary">New · not sent yet</p>
+          {draft.map((d) => (
+            <div key={d.key} className="flex items-center gap-2 rounded-lg bg-primary/5 p-1.5 text-sm">
+              <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setNoteFor(d)} aria-label={`Add a note for ${d.item.name}`}>
+                <span className="block truncate font-medium">{d.item.name}</span>
+                <span className="block truncate text-xs text-muted-foreground">{d.note ? `> ${d.note}` : "Tap to add a note"}</span>
+              </button>
+              <Button variant="outline" size="icon" className="size-7" onClick={() => bump(d.key, -1)} aria-label={`One less ${d.item.name}`}>
+                <Minus className="size-3" />
+              </Button>
+              <span className="w-5 text-center font-semibold">{d.quantity}</span>
+              <Button variant="outline" size="icon" className="size-7" onClick={() => bump(d.key, 1)} aria-label={`One more ${d.item.name}`}>
+                <Plus className="size-3" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="space-y-1">
+        {o.items.length === 0 && draft.length === 0 && <p className="p-4 text-center text-sm text-muted-foreground">Tap items on the menu to start the order.</p>}
+        {o.items.map((i) => (
+          <div key={i.id} className={cn("flex items-center gap-2 p-1.5 text-sm", i.cancelled && "text-muted-foreground line-through")}>
+            <span className="w-8 text-right font-semibold">{i.quantity}×</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{i.name}</span>
+              {i.note && <span className="block truncate text-xs text-muted-foreground">&gt; {i.note}</span>}
+            </span>
+            {i.cancelled ? (
+              <span className="text-xs">Cancelled</span>
+            ) : i.kot ? (
+              <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", KOT_TONE[i.kot.status])}>
+                {kitchen ? `KOT ${i.kot.number} · ` : ""}
+                {KOT_LABEL[i.kot.status]}
+              </span>
+            ) : (
+              <span className="text-xs font-semibold text-primary">Not sent</span>
+            )}
+            <span className="w-16 text-right">{formatINR(Math.round(i.quantity * i.unitPrice))}</span>
+            {!i.cancelled && (!i.kot || data.me.counter) && (
+              <Button variant="ghost" size="icon" className="size-7" disabled={busy === i.id} onClick={() => changeItem(i.id, 0)} aria-label={i.kot ? `Cancel ${i.name}` : `Remove ${i.name}`}>
+                {busy === i.id ? <Loader2 className="size-3 animate-spin" /> : i.kot ? <X className="size-3" /> : <Trash2 className="size-3" />}
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="flex items-center justify-between border-t pt-2 text-sm">
+        <span className="text-muted-foreground">Order total</span>
+        <span className="text-lg font-bold">{formatINR(o.total + draftTotal)}</span>
+      </div>
+      <Button onClick={send} disabled={busy === "send" || (!draft.length && !unsentOnServer.length)} className="w-full">
+        {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} {sendLabel}
+        {draft.length ? ` · ${draft.reduce((s, d) => s + d.quantity, 0)} items` : unsentOnServer.length ? ` · ${unsentOnServer.length} waiting` : ""}
+      </Button>
+      {data.me.counter && (
+        <Button asChild variant="outline" className="w-full" disabled={!live.length || draft.length > 0}>
+          <Link href={live.length && !draft.length ? `/shop/billing?order=${o.id}` : "#"} aria-disabled={!live.length || draft.length > 0}>
+            <ReceiptText className="size-4" /> Bill {o.tableName} · {formatINR(o.total)}
+          </Link>
+        </Button>
+      )}
+    </Card>
+  );
+
+  return (
+    <div className="space-y-3 pb-4">
+      <div className="flex items-center gap-2">
+        <Button asChild variant="ghost" size="icon" aria-label="Back to tables">
+          <Link href="/shop/tables">
+            <ArrowLeft className="size-5" />
+          </Link>
+        </Button>
+        <div className="mr-auto min-w-0">
+          <h1 className="truncate text-xl font-bold">{o.tableName}</h1>
+          <p className="truncate text-xs text-muted-foreground">
+            {[o.guests ? `${o.guests} guests` : null, o.waiterName, `opened ${new Date(o.openedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="icon" aria-label="More for this order">
+              <MoreVertical className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {o.tableId && <DropdownMenuItem onClick={() => setDialog("move")}>Move to another table</DropdownMenuItem>}
+            {data.me.counter && data.modules.waiters && <DropdownMenuItem onClick={() => setDialog("waiter")}>Change waiter</DropdownMenuItem>}
+            {kitchen && o.kots.length > 0 && (
+              <DropdownMenuItem
+                onClick={() =>
+                  printKot({
+                    shopName: "",
+                    branchName: "",
+                    number: o.kots[o.kots.length - 1].number,
+                    tableName: o.tableName,
+                    at: new Date().toISOString(),
+                    by: o.waiterName,
+                    items: live.filter((i) => i.kot).map((i) => ({ name: i.name, quantity: i.quantity, note: i.note })),
+                  })
+                }
+              >
+                <Printer className="size-4" /> Print all sent items
+              </DropdownMenuItem>
+            )}
+            {data.me.counter && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive" onClick={() => setDialog("cancel")}>
+                  Cancel this order
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Phones: menu and order as two tabs. Wider screens: side by side. */}
+      <div className="flex gap-1 rounded-lg border p-0.5 md:hidden">
+        {(["menu", "order"] as const).map((t) => (
+          <button key={t} type="button" onClick={() => setMobileTab(t)} className={cn("flex-1 rounded-md py-1.5 text-sm font-semibold", mobileTab === t ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
+            {t === "menu" ? "Menu" : `Order · ${formatINR(o.total + draftTotal)}${draft.length ? ` (${draft.length} new)` : ""}`}
+          </button>
+        ))}
+      </div>
+      <div className="grid gap-3 md:grid-cols-[1fr_380px]">
+        <div className={cn(mobileTab !== "menu" && "hidden md:block")}>
+          {menu}
+          {draft.length > 0 && (
+            <div className="sticky bottom-20 mt-3 md:hidden">
+              <Button onClick={send} disabled={busy === "send"} className="h-12 w-full shadow-lg">
+                {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} {sendLabel} · {draft.reduce((s, d) => s + d.quantity, 0)} items ·{" "}
+                {formatINR(draftTotal)}
+              </Button>
+            </div>
+          )}
+        </div>
+        <div className={cn(mobileTab !== "order" && "hidden md:block")}>{order}</div>
+      </div>
+
+      {noteFor && (
+        <NoteDialog
+          d={noteFor}
+          onClose={() => setNoteFor(null)}
+          onSave={(note) => {
+            setDraft((ds) => ds.map((x) => (x.key === noteFor.key ? { ...x, note } : x)));
+            setNoteFor(null);
+          }}
+        />
+      )}
+      {dialog === "move" && <MoveDialog orderId={o.id} current={o.tableId} busy={busy === "update"} onClose={() => setDialog(null)} onMove={(tableId, name) => update({ action: "move", tableId }, `Moved to ${name}`)} />}
+      {dialog === "waiter" && (
+        <PickDialog
+          title="Waiter for this order"
+          options={[{ id: "none", name: "No waiter" }, ...data.waiters]}
+          value={o.waiterId ?? "none"}
+          busy={busy === "update"}
+          onClose={() => setDialog(null)}
+          onPick={(id) => update({ action: "waiter", waiterId: id === "none" ? null : id }, "Waiter changed")}
+        />
+      )}
+      {dialog === "cancel" && (
+        <CancelDialog sent={live.some((i) => i.kot)} busy={busy === "update"} onClose={() => setDialog(null)} onCancel={(reason) => update({ action: "cancel", reason }, `${o.tableName} order cancelled`)} />
+      )}
+    </div>
+  );
+}
+
+function NoteDialog({ d, onClose, onSave }: { d: Draft; onClose: () => void; onSave: (note: string) => void }) {
+  const [note, setNote] = useState(d.note);
+  const quick = ["Less spicy", "No onion", "Extra spicy", "Parcel", "Jain"];
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Note for {d.item.name}</DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-wrap gap-1.5">
+          {quick.map((x) => (
+            <Button key={x} type="button" size="sm" variant="outline" onClick={() => setNote(note ? `${note}, ${x.toLowerCase()}` : x)}>
+              {x}
+            </Button>
+          ))}
+        </div>
+        <Input value={note} onChange={(e) => setNote(e.target.value.slice(0, 120))} placeholder="For the kitchen" aria-label="Note for the kitchen" autoFocus />
+        <DialogFooter>
+          <Button onClick={() => onSave(note.trim())}>Save note</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MoveDialog({ orderId, current, busy, onClose, onMove }: { orderId: string; current: string | null; busy: boolean; onClose: () => void; onMove: (tableId: string, name: string) => void }) {
+  const [tables, setTables] = useState<TableFloor["tables"] | null>(null);
+  useEffect(() => {
+    api<TableFloor>("/shop/tables")
+      .then((f) => setTables(f.tables))
+      .catch((e) => toast.error(errorMessage(e)));
+  }, [orderId]);
+  const free = (tables ?? []).filter((t) => !t.order && t.id !== current);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Move to a free table</DialogTitle>
+        </DialogHeader>
+        {!tables ? (
+          <Loader2 className="mx-auto size-5 animate-spin" />
+        ) : free.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No free tables right now.</p>
+        ) : (
+          <div className="grid grid-cols-3 gap-2">
+            {free.map((t) => (
+              <Button key={t.id} variant="outline" disabled={busy} onClick={() => onMove(t.id, t.name)}>
+                {t.name}
+              </Button>
+            ))}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PickDialog({ title, options, value, busy, onClose, onPick }: { title: string; options: { id: string; name: string }[]; value: string; busy: boolean; onClose: () => void; onPick: (id: string) => void }) {
+  const [v, setV] = useState(value);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        <Select value={v} onValueChange={setV}>
+          <SelectTrigger className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((x) => (
+              <SelectItem key={x.id} value={x.id}>
+                {x.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <DialogFooter>
+          <Button onClick={() => onPick(v)} disabled={busy || v === value}>
+            {busy && <Loader2 className="size-4 animate-spin" />} Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CancelDialog({ sent, busy, onClose, onCancel }: { sent: boolean; busy: boolean; onClose: () => void; onCancel: (reason: string) => void }) {
+  const [reason, setReason] = useState("");
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Cancel this order?</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          The table becomes free and nothing is billed.{sent ? " Some items already went to the kitchen, so give a reason." : ""}
+        </p>
+        <div className="space-y-1">
+          <Label htmlFor="reason">Reason{sent ? "" : " (optional)"}</Label>
+          <Input id="reason" value={reason} onChange={(e) => setReason(e.target.value.slice(0, 200))} placeholder="Guests left" />
+        </div>
+        <DialogFooter>
+          <Button variant="destructive" disabled={busy || (sent && !reason.trim())} onClick={() => onCancel(reason.trim())}>
+            {busy && <Loader2 className="size-4 animate-spin" />} Cancel order
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

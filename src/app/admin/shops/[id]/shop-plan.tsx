@@ -17,6 +17,9 @@ type Plan = {
   plan: ShopPlanName;
   moduleInventory: boolean;
   moduleAccounts: boolean;
+  moduleTables: boolean;
+  moduleKitchen: boolean;
+  moduleWaiters: boolean;
   maxOutlets: number | null;
   maxStaff: number | null;
   validUntil: string | null; // YYYY-MM-DD
@@ -62,6 +65,9 @@ export function ShopPlanCard({ shopId, initial, selfSignup, outlets, staff }: { 
       plan: p,
       moduleInventory: d.inventory,
       moduleAccounts: d.accounts,
+      moduleTables: d.tables,
+      moduleKitchen: d.kitchen,
+      moduleWaiters: d.waiters,
       validUntil: p === "FREE" ? null : initial.plan === p && initial.validUntil ? initial.validUntil : yearFromToday(),
     });
   }
@@ -129,6 +135,18 @@ export function ShopPlanCard({ shopId, initial, selfSignup, outlets, staff }: { 
           <p className="text-xs text-muted-foreground">{staff} active</p>
         </div>
       </div>
+      <p className="text-xs font-semibold text-muted-foreground">Restaurant modules</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <ModuleSwitch title="Table management" hint="Tables, running orders, bill at the counter" on={v.moduleTables} set={(c) => setV({ ...v, moduleTables: c, moduleWaiters: c && v.moduleWaiters })} />
+        <ModuleSwitch title="Kitchen KOT" hint="Kitchen order tickets and kitchen screen" on={v.moduleKitchen} set={(c) => setV({ ...v, moduleKitchen: c })} />
+        <ModuleSwitch
+          title="Waiter management"
+          hint={v.moduleTables ? "Waiter logins that take table orders" : "Needs table management"}
+          on={v.moduleWaiters}
+          disabled={!v.moduleTables}
+          set={(c) => setV({ ...v, moduleWaiters: c })}
+        />
+      </div>
       {yearly && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
           <Label htmlFor="until" className="text-sm font-semibold">
@@ -148,5 +166,17 @@ export function ShopPlanCard({ shopId, initial, selfSignup, outlets, staff }: { 
         </Button>
       </div>
     </Card>
+  );
+}
+
+function ModuleSwitch({ title, hint, on, set, disabled }: { title: string; hint: string; on: boolean; set: (on: boolean) => void; disabled?: boolean }) {
+  return (
+    <label className={cn("flex items-center justify-between gap-3 rounded-lg border p-3 text-sm", disabled && "opacity-60")}>
+      <span>
+        <span className="block font-semibold">{title}</span>
+        <span className="text-xs text-muted-foreground">{hint}</span>
+      </span>
+      <Switch checked={on} disabled={disabled} onCheckedChange={set} />
+    </label>
   );
 }

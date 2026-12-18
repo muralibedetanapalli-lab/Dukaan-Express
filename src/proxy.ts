@@ -78,7 +78,7 @@ export async function proxy(req: NextRequest) {
   }
   // Outlet staff stay inside billing and inventory (each screen checks what their login includes).
   const staffArea = (p: string) => pathname === p || pathname.startsWith(p + "/");
-  if (session.role === "CASHIER" && !staffArea("/shop/billing") && !staffArea("/shop/stock") && !staffArea("/shop/help")) {
+  if (session.role === "CASHIER" && !staffArea("/shop/billing") && !staffArea("/shop/stock") && !staffArea("/shop/help") && !staffArea("/shop/tables") && !staffArea("/shop/kitchen")) {
     return NextResponse.redirect(new URL(HOME.CASHIER, req.url));
   }
   return NextResponse.next();

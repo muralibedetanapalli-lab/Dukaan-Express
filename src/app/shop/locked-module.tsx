@@ -36,7 +36,7 @@ export async function ContactAdmin({ topic }: { topic: string }) {
 }
 
 /** Shown instead of a screen the shop's plan doesn't include. */
-export async function LockedModule({ title, description }: { title: string; description: string }) {
+export async function LockedModule({ title, description, pro = false }: { title: string; description: string; pro?: boolean }) {
   return (
     <Card className="mx-auto mt-4 max-w-xl gap-4 p-6">
       <span className="grid size-12 place-items-center rounded-2xl bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
@@ -45,7 +45,7 @@ export async function LockedModule({ title, description }: { title: string; desc
       <div className="space-y-1">
         <h1 className="text-xl font-bold">{title} needs a paid plan</h1>
         <p className="text-sm text-muted-foreground">{description}</p>
-        <p className="text-sm text-muted-foreground">It&apos;s included in the Standard and Pro plans.</p>
+        <p className="text-sm text-muted-foreground">{pro ? "It's included in the Pro plan." : "It's included in the Standard and Pro plans."}</p>
       </div>
       <Button asChild className="w-fit">
         <Link href="/shop/plan">See plans and upgrade</Link>
@@ -58,4 +58,7 @@ export async function LockedModule({ title, description }: { title: string; desc
 export const LOCKED_COPY = {
   inventory: { title: "Inventory", description: "Track stock for every item: purchases, wastage, low-stock alerts and stock taken off with every bill." },
   accounts: { title: "Accounts", description: "Profit & loss, expenses and sales reports you can download as Excel or PDF." },
+  tables: { title: "Table management", description: "See every table at a glance, take orders table by table and bill them at the counter when guests leave.", pro: true },
+  kitchen: { title: "Kitchen KOT", description: "Send orders to the kitchen as numbered tickets; the kitchen screen shows what to cook and what's ready.", pro: true },
+  waiters: { title: "Waiter management", description: "Waiter logins that open tables and take orders on their phone, with each waiter's tables and sales.", pro: true },
 } as const;

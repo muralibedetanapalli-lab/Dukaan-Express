@@ -15,13 +15,15 @@ import { Switch } from "@/components/ui/switch";
 import { EmptyState } from "@/components/shared/misc";
 import { api, errorMessage } from "@/lib/api-client";
 
-type Access = "BILLING" | "STOCK" | "BOTH";
+type Access = "BILLING" | "STOCK" | "BOTH" | "WAITER" | "KITCHEN";
 type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null; branch: string; branchName: string; access: Access };
 
 const ACCESS: { value: Access; label: string; hint: string }[] = [
   { value: "BILLING", label: "Billing only", hint: "Bills from the menu, today's bills, khata, close day." },
   { value: "STOCK", label: "Inventory & transfers", hint: "For a central kitchen or store: stock in, use, and send to outlets. No billing." },
   { value: "BOTH", label: "Billing + inventory", hint: "Both of the above at their outlet." },
+  { value: "WAITER", label: "Waiter", hint: "Takes table orders on their phone and sends them to the kitchen. No billing." },
+  { value: "KITCHEN", label: "Kitchen", hint: "The kitchen screen: sees new orders (KOT) and marks them preparing and ready." },
 ];
 
 /** `branches` is empty for a one-branch shop (no branch pickers then). `inventory`: the shop has the Inventory add-on. */
@@ -30,14 +32,22 @@ export function StaffClient({
   branches,
   current,
   inventory,
+  waiters = false,
+  kitchen = false,
   maxStaff = null,
 }: {
   cashiers: C[];
   branches: { key: string; name: string }[];
   current: string;
   inventory: boolean;
+  /** Waiter management / Kitchen KOT modules (waiter and kitchen logins). */
+  waiters?: boolean;
+  kitchen?: boolean;
   maxStaff?: number | null; // staff logins the plan allows (null = no limit)
 }) {
+  // Which access choices this shop's plan includes, and what to say when it doesn't.
+  const locked = (a: Access) =>
+    a === "STOCK" || a === "BOTH" ? (inventory ? null : "Inventory add-on") : a === "WAITER" ? (waiters ? null : "Waiter management") : a === "KITCHEN" ? (kitchen ? null : "Kitchen KOT") : null;
   const activeCount = cashiers.filter((c) => c.status === "ACTIVE").length;
   const router = useRouter();
   const [f, setF] = useState({ name: "", email: "", phone: "", password: "", branch: current, access: "BILLING" as Access });
@@ -161,9 +171,9 @@ export function StaffClient({
               </SelectTrigger>
               <SelectContent>
                 {ACCESS.map((a) => (
-                  <SelectItem key={a.value} value={a.value} disabled={a.value !== "BILLING" && !inventory}>
+                  <SelectItem key={a.value} value={a.value} disabled={!!locked(a.value)}>
                     {a.label}
-                    {a.value !== "BILLING" && !inventory ? " (Inventory add-on)" : ""}
+                    {locked(a.value) ? ` (${locked(a.value)})` : ""}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -199,7 +209,7 @@ export function StaffClient({
                 </SelectTrigger>
                 <SelectContent>
                   {ACCESS.map((a) => (
-                    <SelectItem key={a.value} value={a.value} disabled={a.value !== "BILLING" && !inventory}>
+                    <SelectItem key={a.value} value={a.value} disabled={!!locked(a.value) && a.value !== c.access}>
                       {a.label}
                     </SelectItem>
                   ))}

@@ -303,6 +303,9 @@ model Shop {
   plan                ShopPlan       @default(PAID)
   moduleInventory     Boolean        @default(true) // stock tracking (billing-only shops)
   moduleAccounts      Boolean        @default(true) // profit & loss, expenses, reports
+  moduleTables        Boolean        @default(false) // restaurant tables and running table orders
+  moduleKitchen       Boolean        @default(false) // kitchen order tickets (KOT) and the kitchen screen
+  moduleWaiters       Boolean        @default(false) // waiter logins that take table orders
   maxOutlets          Int? // outlets (branches incl. the main one) allowed; null = no limit
   maxStaff            Int? // active staff logins allowed; null = no limit
   planValidUntil      DateTime? // STANDARD / PRO: the plan drops back to FREE after this
@@ -327,6 +330,9 @@ model Shop {
   bulkPurchases   BulkOrder[]          @relation("BulkBuyer")
   staff           ShopStaff[]
   planPurchases   PlanPurchase[]
+  diningTables    DiningTable[]
+  tableOrders     TableOrder[]
+  kots            Kot[]
   bills           Bill[]
   menuItems       MenuItem[]
   stockCategories StockCategory[]
@@ -1405,6 +1411,8 @@ model ShopStaff {
   branch      ShopBranch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
   canBill     Boolean     @default(true) // counter billing at their outlet
   canStock    Boolean     @default(false) // inventory and transfers at their outlet (e.g. a central kitchen)
+  canWait     Boolean     @default(false) // waiter: takes table orders and sends them to the kitchen
+  canKitchen  Boolean     @default(false) // kitchen: sees and updates kitchen order tickets
   createdById String?
   createdAt   DateTime    @default(now())
 
@@ -1632,6 +1640,9 @@ model ShopBranch {
   stockItems   StockItem[]
   transfersOut StockTransfer[] @relation("TransferFromBranch")
   transfersIn  StockTransfer[] @relation("TransferToBranch")
+  diningTables DiningTable[]
+  tableOrders  TableOrder[]
+  kots         Kot[]
 
   @@index([shopId, deletedAt])
 }
@@ -1743,4 +1754,113 @@ model KhataEntry {
   @@index([customerId, createdAt])
   @@index([shopId, businessDate])
   @@index([billId])
+}
+
+// ───────────────────────────── Restaurant: tables, table orders, kitchen (KOT) ─────────────────────────────
+
+/// A table in the restaurant (per outlet), grouped by area (e.g. "AC hall", "Garden").
+model DiningTable {
+  id        String       @id @default(cuid())
+  shopId    String
+  shop      Shop         @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId  String? // outlet; null = the main branch
+  branch    ShopBranch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  name      String
+  area      String       @default("")
+  seats     Int          @default(4)
+  sortOrder Int          @default(0)
+  createdAt DateTime     @default(now())
+  deletedAt DateTime?
+  orders    TableOrder[]
+
+  @@index([shopId, branchId, deletedAt])
+}
+
+enum TableOrderStatus {
+  OPEN
+  BILLED
+  CANCELLED
+}
+
+/// A running order: a table's order (or a takeaway with no table) that is billed at the counter when the guests leave.
+model TableOrder {
+  id           String           @id @default(cuid())
+  shopId       String
+  shop         Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId     String?
+  branch       ShopBranch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  tableId      String?
+  table        DiningTable?     @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  tableName    String // kept when the table is renamed or removed; "Takeaway" without a table
+  guests       Int?
+  waiterId     String? // the waiter (or staff) looking after it
+  waiterName   String?
+  status       TableOrderStatus @default(OPEN)
+  note         String?
+  openedById   String
+  openedAt     DateTime         @default(now())
+  closedAt     DateTime?
+  billId       String?          @unique // the counter bill it became
+  cancelReason String?
+  items        TableOrderItem[]
+  kots         Kot[]
+
+  @@index([shopId, branchId, status])
+  @@index([waiterId, status])
+}
+
+model TableOrderItem {
+  id          String     @id @default(cuid())
+  orderId     String
+  order       TableOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  source      String? // "menu" | "stock" | "inv": which catalogue the item came from (as on counter bills)
+  refId       String? // the catalogue item's id
+  name        String
+  variant     String?
+  quantity    Float
+  unitPrice   Int
+  note        String? // for the kitchen, e.g. "less spicy"
+  kotId       String? // set once sent to the kitchen
+  kot         Kot?       @relation(fields: [kotId], references: [id], onDelete: SetNull)
+  cancelled   Boolean    @default(false)
+  addedById   String
+  addedByName String?
+  createdAt   DateTime   @default(now())
+
+  @@index([orderId])
+  @@index([kotId])
+}
+
+enum KotStatus {
+  NEW
+  PREPARING
+  READY
+  SERVED
+  CANCELLED
+}
+
+/// Kitchen order ticket: the items sent to the kitchen in one go. Numbered per outlet per day.
+model Kot {
+  id           String           @id @default(cuid())
+  shopId       String
+  shop         Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId     String?
+  branch       ShopBranch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  branchKey    String           @default("") // branch id; "" = the main branch (for the daily number)
+  businessDate String // YYYY-MM-DD (IST)
+  number       Int
+  orderId      String
+  order        TableOrder       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tableName    String
+  status       KotStatus        @default(NEW)
+  sentById     String
+  sentByName   String?
+  createdAt    DateTime         @default(now())
+  startedAt    DateTime?
+  readyAt      DateTime?
+  servedAt     DateTime?
+  items        TableOrderItem[]
+
+  @@unique([shopId, branchKey, businessDate, number])
+  @@index([shopId, branchId, status])
 }

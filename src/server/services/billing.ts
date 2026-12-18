@@ -239,6 +239,8 @@ export const zBill = z.object({
   customerPhone: z.string().trim().max(15).nullable().optional(),
   /** Required when paymentMode is CREDIT. */
   khata: zBillKhata.nullable().optional(),
+  /** Billing a table's running order (Table management): the order closes when this bill is saved. */
+  tableOrderId: z.string().max(40).nullable().optional(),
 }).refine((b) => b.paymentMode !== "CREDIT" || !!b.khata, { message: "Choose the customer for a khata bill", path: ["khata"] });
 export type BillInput = z.infer<typeof zBill>;
 export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
@@ -314,6 +316,11 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
         });
         if (khata && kCustomer) {
           await postBillToKhata(tx, { shopId: shop.id, branchId: billBranch, customerId: kCustomer.id, bill, businessDate: bill.businessDate, paidNow: khata.paidNow, paidMode: khata.paidMode, user });
+        }
+        // A table's order billed at the counter: close it (and its kitchen tickets).
+        if (b.tableOrderId) {
+          const closed = await tx.tableOrder.updateMany({ where: { id: b.tableOrderId, shopId: shop.id, status: "OPEN" }, data: { status: "BILLED", billId: bill.id, closedAt: new Date() } });
+          if (closed.count) await tx.kot.updateMany({ where: { orderId: b.tableOrderId, status: { in: ["NEW", "PREPARING", "READY"] } }, data: { status: "SERVED", servedAt: new Date() } });
         }
         // Take sold units off stock (never below zero). Menu items don't track stock.
         for (const l of lines) {
@@ -671,8 +678,20 @@ export const zCashier = z.object({
 });
 
 /** What an outlet login can do, as stored (canBill / canStock). */
-const accessFlags = (a: StaffAccessKind | undefined) => ({ canBill: a !== "STOCK", canStock: a === "STOCK" || a === "BOTH" });
-const accessOf = (s: { canBill: boolean; canStock: boolean }): StaffAccessKind => (s.canBill && s.canStock ? "BOTH" : s.canStock ? "STOCK" : "BILLING");
+const accessFlags = (a: StaffAccessKind | undefined) => ({
+  canBill: a === undefined || a === "BILLING" || a === "BOTH",
+  canStock: a === "STOCK" || a === "BOTH",
+  canWait: a === "WAITER",
+  canKitchen: a === "KITCHEN",
+});
+const accessOf = (s: { canBill: boolean; canStock: boolean; canWait: boolean; canKitchen: boolean }): StaffAccessKind =>
+  s.canBill && s.canStock ? "BOTH" : s.canStock ? "STOCK" : s.canWait ? "WAITER" : s.canKitchen ? "KITCHEN" : "BILLING";
+/** Waiter and kitchen logins come with their modules. */
+function requireAccessModules(shop: Parameters<typeof requireModule>[0], flags: ReturnType<typeof accessFlags>) {
+  if (flags.canStock) requireModule(shop, "inventory");
+  if (flags.canWait) requireModule(shop, "waiters");
+  if (flags.canKitchen) requireModule(shop, "kitchen");
+}
 
 export async function listCashiers(user: SessionUser) {
   requireOwner(user);
@@ -694,7 +713,7 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
   const at = input.branch ? branches.find((b) => b.key === input.branch) : branch;
   if (!at) throw notFound("Branch");
   const flags = accessFlags(input.access);
-  if (flags.canStock) requireModule(shop, "inventory");
+  requireAccessModules(shop, flags);
   requireStaffRoom(shop, await activeStaffCount(shop.id));
   const password = input.password || temporaryPassword();
   if (!passwordPolicy.test(password)) throw badRequest(passwordPolicy.message);
@@ -738,7 +757,7 @@ export async function setCashierActive(user: SessionUser, cashierId: string, act
 export async function setCashierAccess(user: SessionUser, cashierId: string, access: StaffAccessKind) {
   const staff = await ownCashier(user, cashierId);
   const flags = accessFlags(access);
-  if (flags.canStock) requireModule(await billingShopFor(user), "inventory");
+  requireAccessModules(await billingShopFor(user), flags);
   await db.shopStaff.update({ where: { id: staff.id }, data: flags });
   await audit(actorOf(user), "cashier.access", "User", staff.userId, { before: { access: accessOf(staff) }, after: { access } });
   return { ok: true };
