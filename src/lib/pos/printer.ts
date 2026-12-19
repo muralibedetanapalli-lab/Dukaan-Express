@@ -24,6 +24,9 @@ function plugin(): Plugin | null {
 /** True inside a Partner app version that can print over Bluetooth. */
 export const canUseBluetooth = () => !!plugin();
 
+/** True inside any version of the Dukaan Partner app (older versions, before 1.0.3, have no Bluetooth printing). */
+export const inPartnerApp = () => typeof navigator !== "undefined" && /DukaanApp\/[^ ]* \(shop;/.test(navigator.userAgent);
+
 const KEY = "dx_printer";
 export function loadPrinter(): PrinterSettings {
   try {

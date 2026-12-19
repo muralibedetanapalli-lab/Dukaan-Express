@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { api, errorMessage } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
-import { canUseBluetooth, loadPrinter, pairedPrinters, printBytes, savePrinter, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
+import { canUseBluetooth, inPartnerApp, loadPrinter, pairedPrinters, printBytes, savePrinter, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
 import { logoEscPos, printReceiptInBrowser, receiptEscPos, toBase64 } from "@/lib/pos/receipt";
 import { upiPayLink, UPI_ID_RE } from "@/lib/pos/upi";
 import { ImageUploader } from "@/components/shared/image-uploader";
@@ -32,6 +32,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
   const router = useRouter();
   const [p, setP] = useState<PrinterSettings>({ address: null, name: null, width: 58, autoPrint: false });
   const [bt, setBt] = useState(false);
+  const [oldApp, setOldApp] = useState(false);
   const [devices, setDevices] = useState<PrinterDevice[] | null>(null);
   const [scanning, setScanning] = useState(false);
   const [s, setS] = useState(settings);
@@ -42,6 +43,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
     const t = setTimeout(() => {
       setP(loadPrinter());
       setBt(canUseBluetooth());
+      setOldApp(!canUseBluetooth() && inPartnerApp());
     }, 0);
     return () => clearTimeout(t);
   }, []);
@@ -147,9 +149,17 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
             )}
           </>
         ) : (
-          <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
-            On this device bills print through the normal print screen. For a Bluetooth bill printer, use the latest <b>Dukaan Partner</b> app on Android.
-          </p>
+          oldApp ? (
+            <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              <b>Update the Dukaan Partner app</b> to print bills on a Bluetooth printer. This phone has an older version of the app without Bluetooth
+              printing. Install the latest version (1.0.3 or newer). Until then, bills print
+              through the normal print screen.
+            </p>
+          ) : (
+            <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
+              On this device bills print through the normal print screen. For a Bluetooth bill printer, use the latest <b>Dukaan Partner</b> app on Android.
+            </p>
+          )
         )}
         <div className="space-y-1.5">
           <Label className="text-xs">Paper width</Label>
