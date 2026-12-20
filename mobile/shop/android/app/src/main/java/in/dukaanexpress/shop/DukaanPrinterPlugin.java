@@ -7,8 +7,10 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Base64;
+import android.util.Log;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -30,6 +32,7 @@ import java.util.UUID;
 @CapacitorPlugin(name = "DukaanPrinter", permissions = { @Permission(alias = "bluetooth", strings = { Manifest.permission.BLUETOOTH_CONNECT }) })
 public class DukaanPrinterPlugin extends Plugin {
 
+    private static final String TAG = "DukaanPrinter";
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
     /** Android 12+ asks the user for "Nearby devices" before we can talk to paired devices. */
@@ -117,19 +120,9 @@ public class DukaanPrinterPlugin extends Plugin {
         new Thread(() -> {
             BluetoothSocket socket = null;
             try {
-                a.cancelDiscovery();
+                stopScanning(a);
                 BluetoothDevice device = a.getRemoteDevice(address);
-                socket = device.createRfcommSocketToServiceRecord(SPP);
-                try {
-                    socket.connect();
-                } catch (IOException first) {
-                    // Many cheap printers only accept an insecure channel.
-                    try {
-                        socket.close();
-                    } catch (IOException ignored) {}
-                    socket = device.createInsecureRfcommSocketToServiceRecord(SPP);
-                    socket.connect();
-                }
+                socket = connect(device);
                 OutputStream out = socket.getOutputStream();
                 // Small chunks: some printers drop data when sent too much at once.
                 for (int i = 0; i < bytes.length; i += 512) {
@@ -140,7 +133,9 @@ public class DukaanPrinterPlugin extends Plugin {
                 Thread.sleep(400); // let the printer take the last bytes before closing
                 call.resolve();
             } catch (Exception e) {
-                call.reject("Couldn't reach the printer. Is it on and near the phone?", e);
+                Log.w(TAG, "print failed", e);
+                String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                call.reject("Couldn't reach the printer. Is it on and near the phone? (" + why + ")", e);
             } finally {
                 if (socket != null) {
                     try {
@@ -149,5 +144,67 @@ public class DukaanPrinterPlugin extends Plugin {
                 }
             }
         }).start();
+    }
+
+    /**
+     * A running Bluetooth scan slows down or breaks connections, so stop it if we can.
+     * On Android 12+ cancelDiscovery() needs BLUETOOTH_SCAN, which this app doesn't ask for:
+     * calling it anyway threw a SecurityException before every print on new phones.
+     */
+    @SuppressLint("MissingPermission")
+    private void stopScanning(BluetoothAdapter a) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && getContext().checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        try {
+            a.cancelDiscovery();
+        } catch (SecurityException ignored) {}
+    }
+
+    /** Tries the ways cheap SPP printers accept a connection, most standard first. */
+    @SuppressLint("MissingPermission")
+    private BluetoothSocket connect(BluetoothDevice device) throws IOException {
+        IOException last;
+        // 1. Standard SPP, encrypted.
+        BluetoothSocket s = device.createRfcommSocketToServiceRecord(SPP);
+        try {
+            s.connect();
+            return s;
+        } catch (IOException e) {
+            last = e;
+            closeQuietly(s);
+        }
+        // 2. Many cheap printers only accept an insecure channel.
+        s = device.createInsecureRfcommSocketToServiceRecord(SPP);
+        try {
+            s.connect();
+            return s;
+        } catch (IOException e) {
+            last = e;
+            closeQuietly(s);
+        }
+        // 3. Printers with a broken service record: go straight to RFCOMM channel 1.
+        for (String method : new String[] { "createRfcommSocket", "createInsecureRfcommSocket" }) {
+            try {
+                s = (BluetoothSocket) device.getClass().getMethod(method, int.class).invoke(device, 1);
+            } catch (Exception e) {
+                continue; // hidden API not available on this Android version
+            }
+            try {
+                s.connect();
+                return s;
+            } catch (IOException e) {
+                last = e;
+                closeQuietly(s);
+            }
+        }
+        throw last;
+    }
+
+    private static void closeQuietly(BluetoothSocket s) {
+        try {
+            s.close();
+        } catch (IOException ignored) {}
     }
 }

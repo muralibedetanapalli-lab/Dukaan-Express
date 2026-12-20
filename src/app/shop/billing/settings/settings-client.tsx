@@ -152,7 +152,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
           oldApp ? (
             <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
               <b>Update the Dukaan Partner app</b> to print bills on a Bluetooth printer. This phone has an older version of the app without Bluetooth
-              printing. Install the latest version (1.0.3 or newer). Until then, bills print
+              printing. Install the latest version (1.0.4 or newer). Until then, bills print
               through the normal print screen.
             </p>
           ) : (
