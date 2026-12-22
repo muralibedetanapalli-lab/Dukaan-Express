@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable react-hooks/set-state-in-effect -- these effects load bills and settings kept on this device, which the server can't render */
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -11,13 +13,14 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { api, ApiError, errorMessage } from "@/lib/api-client";
+import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import type { BillingContext } from "@/server/services/billing";
 import { logoEscPos, printReceiptInBrowser, receiptEscPos, receiptLines, receiptText, toBase64, type ReceiptBill } from "@/lib/pos/receipt";
 import { upiPayLink } from "@/lib/pos/upi";
 import { canUseBluetooth, loadPrinter, printBytes } from "@/lib/pos/printer";
+import { billErrorText, MAX_BILL_TOTAL, MAX_ITEM_PRICE, sendBills } from "@/lib/pos/sync";
 import {
   istToday,
   loadContext,
@@ -95,6 +98,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   const [discount, setDiscount] = useState("");
   const [receipt, setReceipt] = useState<ReceiptBill | null>(null);
   const [custom, setCustom] = useState(false);
+  const [failedOpen, setFailedOpen] = useState(false);
   /** Loose item being weighed (new line, or an existing line being changed). */
   const [weigh, setWeigh] = useState<{ item: Item; key: string | null; quantity: number } | null>(null);
   const [held, setHeld] = useState<HeldBill<Line>[]>([]);
@@ -159,25 +163,23 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     syncingRef.current = true;
     setSyncing(true);
     try {
-      const r = await api<{ saved: { clientId: string; id: string; number: number }[] }>("/shop/billing/bills", {
-        body: {
-          bills: pending.map(({ subtotal: _s, total: _t, cashierName: _c, error: _e, ...b }) => b),
-        },
-      });
+      const r = await sendBills(
+        pending.map(({ subtotal: _s, total: _t, cashierName: _c, error: _e, ...b }) => b),
+        async (bills) => (await api<{ saved: { clientId: string; id: string; number: number }[] }>("/shop/billing/bills", { body: { bills } })).saved,
+      );
       const done = new Set(r.saved.map((s) => s.clientId));
       markRecentSynced(shopId, r.saved);
-      const left = loadQueue(shopId).filter((b) => !done.has(b.clientId));
+      // A bill the server refuses (not a connection problem) is set aside so it doesn't block the rest.
+      const left = loadQueue(shopId)
+        .filter((b) => !done.has(b.clientId))
+        .map((b) => (r.refused.has(b.clientId) ? { ...b, error: r.refused.get(b.clientId) } : b));
       saveQueue(shopId, left);
       setQueue(left);
       setReceipt((cur) => (cur && !cur.number ? { ...cur, number: r.saved.find((s) => s.clientId === cur.localRef)?.number ?? null } : cur));
-    } catch (e) {
-      // A bill the server refuses (not a connection problem) is set aside so it doesn't block the rest.
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 429) {
-        const all = loadQueue(shopId).map((b, i) => (i === 0 ? { ...b, error: e.message } : b));
-        saveQueue(shopId, all);
-        setQueue(all);
-        toast.error(`A bill couldn't be saved: ${e.message}`);
-      }
+      const [why] = r.refused.values();
+      if (why) toast.error(`A bill couldn't be saved: ${billErrorText(why)}`);
+      // Not allowed to bill any more (login or plan changed): the bills stay here, but say why they aren't going.
+      if ((r.error as { status?: number } | null)?.status === 403) toast.error(errorMessage(r.error), { id: "bill-sync" });
     } finally {
       syncingRef.current = false;
       setSyncing(false);
@@ -305,6 +307,45 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     saveHeld(tokenKey, rest);
     setLines(h.lines);
     setDiscount(h.discount);
+  }
+  // ── Bills the server refused: correct them, try again, or remove them. ──
+  function dropFailed(id: string) {
+    const rest = loadQueue(shopId).filter((b) => b.clientId !== id);
+    saveQueue(shopId, rest);
+    setQueue(rest);
+  }
+  function retryFailed(id: string) {
+    const all = loadQueue(shopId).map((b) => (b.clientId === id ? { ...b, error: undefined } : b));
+    saveQueue(shopId, all);
+    setQueue(all);
+    void sync();
+  }
+  /** Put the bill's items back on screen to correct and complete again (the bill on screen goes on hold). */
+  function reopenFailed(b: QueuedBill) {
+    holdCurrent();
+    setLines(
+      b.items.map((i) => {
+        const source = i.stockItemId ? "stock" : i.menuItemId ? "menu" : i.inventoryId ? "inv" : null;
+        const id = i.stockItemId ?? i.menuItemId ?? i.inventoryId;
+        const c = ctx.catalog.find((x) => x.id === id && x.source === source);
+        return {
+          key: newClientId(),
+          inventoryId: id ?? null,
+          source,
+          name: i.name,
+          variant: i.variant,
+          unitPrice: i.unitPrice,
+          quantity: i.quantity,
+          trackStock: c?.trackStock ?? false,
+          stock: c?.stock ?? 0,
+          measure: c?.measure,
+        };
+      }),
+    );
+    setDiscount(b.discount ? String(b.discount / 100) : "");
+    dropFailed(b.clientId);
+    setFailedOpen(false);
+    setCartOpen(true);
   }
   function dropHeld(id: string) {
     const rest = held.filter((x) => x.id !== id);
@@ -497,9 +538,13 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
           </button>
         )}
         {failed.length > 0 && (
-          <span className="rounded-full bg-red-100 px-2.5 py-1 font-semibold text-red-800 dark:bg-red-950 dark:text-red-200">
-            {failed.length} bill{failed.length === 1 ? "" : "s"} couldn&apos;t be saved: {failed[0].error}
-          </span>
+          <button
+            type="button"
+            onClick={() => setFailedOpen(true)}
+            className="rounded-xl bg-red-100 px-2.5 py-1 text-left font-semibold text-red-800 dark:bg-red-950 dark:text-red-200"
+          >
+            {failed.length} bill{failed.length === 1 ? "" : "s"} couldn&apos;t be saved: {billErrorText(failed[0].error!)}. <span className="underline">Fix</span>
+          </button>
         )}
       </div>
       {held.length > 0 && (
@@ -721,6 +766,14 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
           onSave={(q) => (setWeighed(weigh.item, weigh.key, q), setWeigh(null))}
         />
       )}
+      <FailedBillsDialog
+        bills={failed}
+        open={failedOpen && failed.length > 0}
+        onOpenChange={setFailedOpen}
+        onReopen={reopenFailed}
+        onRetry={retryFailed}
+        onRemove={dropFailed}
+      />
       <CustomItemDialog
         key={`i${dialogKey}`}
         open={custom}
@@ -731,6 +784,69 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       />
       <ReceiptDialog receipt={receipt} onClose={() => (setReceipt(null), setTimeout(() => searchRef.current?.focus(), 50))} onPrint={print} onShare={share} />
     </div>
+  );
+}
+
+function FailedBillsDialog(p: {
+  bills: QueuedBill[];
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  onReopen: (b: QueuedBill) => void;
+  onRetry: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <Dialog open={p.open} onOpenChange={p.onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Bills not saved</DialogTitle>
+          <DialogDescription>These bills are only on this device and don&apos;t count in your sales yet.</DialogDescription>
+        </DialogHeader>
+        <div className="max-h-[60vh] space-y-3 overflow-y-auto">
+          {p.bills.map((b) => (
+            <div key={b.clientId} className="space-y-2 rounded-xl border p-3 text-sm">
+              <div className="flex justify-between gap-2 font-semibold">
+                <span>
+                  {new Date(b.billedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" })}
+                  {b.customerName ? ` · ${b.customerName}` : ""}
+                </span>
+                <span className="tabular-nums">{formatINR(b.total)}</span>
+              </div>
+              <ul className="text-muted-foreground">
+                {b.items.map((i, n) => (
+                  <li key={n} className="flex justify-between gap-2">
+                    <span className="min-w-0 break-words">
+                      {i.name} × {i.quantity}
+                    </span>
+                    <span className="tabular-nums">{formatINR(i.unitPrice)}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="font-medium text-red-700 dark:text-red-300">{billErrorText(b.error ?? "")}</p>
+              {b.tableOrderId && <p className="text-xs text-muted-foreground">This is a table&apos;s bill. To change it, remove it here and bill the table again from Tables.</p>}
+              <div className="flex flex-wrap gap-2">
+                {!b.tableOrderId && (
+                  <Button size="sm" onClick={() => p.onReopen(b)}>
+                    <Pencil className="size-4" /> Correct bill
+                  </Button>
+                )}
+                <Button size="sm" variant="outline" onClick={() => p.onRetry(b.clientId)}>
+                  Try again
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-red-600"
+                  onClick={() => confirm(`Remove this bill of ${formatINR(b.total)}? It was never saved, so it can't be brought back.`) && p.onRemove(b.clientId)}
+                >
+                  <Trash2 className="size-4" /> Remove
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -1037,6 +1153,8 @@ function CustomItemDialog({
             const p = rupeesToPaise(price);
             const q = Number(qty) || 1;
             if (name.trim().length < 1 || p <= 0) return toast.error("Enter a name and price");
+            if (p > MAX_ITEM_PRICE) return toast.error("The price can't be more than ₹1,00,000. Check the amount");
+            if (p * q > MAX_BILL_TOTAL) return toast.error("That amount is too large. Check the price and quantity");
             onAdd(name.trim(), p, q);
             onOpenChange(false);
           }}

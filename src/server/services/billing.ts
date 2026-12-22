@@ -9,6 +9,7 @@ import type { BillPayment } from "@/generated/prisma/client";
 import { unitLabel } from "@/lib/format";
 import { audit } from "./audit";
 import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
+import { MAX_BILL_TOTAL, MAX_ITEM_PRICE } from "@/lib/pos/sync";
 import { billingScope } from "./branches";
 import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, reverseBillOnKhata } from "./khata";
 import { zBillKhata } from "./khata-schema";
@@ -227,7 +228,7 @@ export const zBill = z.object({
         name: z.string().trim().min(1).max(120),
         variant: z.string().trim().max(60).nullable().optional(),
         quantity: z.number().positive().max(100_000),
-        unitPrice: z.number().int().min(0).max(10_000_000),
+        unitPrice: z.number().int().min(0).max(MAX_ITEM_PRICE, "An item's price can't be more than ₹1,00,000"),
       }),
     )
     .min(1)
@@ -241,7 +242,8 @@ export const zBill = z.object({
   khata: zBillKhata.nullable().optional(),
   /** Billing a table's running order (Table management): the order closes when this bill is saved. */
   tableOrderId: z.string().max(40).nullable().optional(),
-}).refine((b) => b.paymentMode !== "CREDIT" || !!b.khata, { message: "Choose the customer for a khata bill", path: ["khata"] });
+}).refine((b) => b.paymentMode !== "CREDIT" || !!b.khata, { message: "Choose the customer for a khata bill", path: ["khata"] })
+  .refine((b) => b.items.reduce((s, i) => s + i.unitPrice * i.quantity, 0) <= MAX_BILL_TOTAL, { message: "The bill amount is too large. Check the prices and quantities" });
 export type BillInput = z.infer<typeof zBill>;
 export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
 
