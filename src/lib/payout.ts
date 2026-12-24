@@ -1,3 +1,5 @@
+import { bpsToPercent, formatINR } from "@/lib/money";
+
 import type { Tone } from "@/components/shared/status-badge";
 
 /** Display metadata for payout (ShopSettlement) statuses — shared by shop and admin screens. */
@@ -18,4 +20,9 @@ export interface BankSnapshot {
   ifsc: string;
   bankName?: string | null;
   upiId?: string | null;
+}
+
+/** How a Channel Partner's payout was worked out: "₹500 earned, ₹50 taken back, ₹22.50 TDS (5%)". */
+export function payoutSum(p: { grossAmount: number | null; recoveredAmount: number; tdsAmount: number; tdsBps: number | null }) {
+  return `${formatINR(p.grossAmount ?? 0)} earned${p.recoveredAmount ? `, ${formatINR(p.recoveredAmount)} taken back` : ""}, ${formatINR(p.tdsAmount)} TDS (${bpsToPercent(p.tdsBps ?? 0)})`;
 }

@@ -783,6 +783,8 @@ model Refund {
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
 
+  channelReversal ChannelReversal?
+
   @@index([orderId])
   @@index([status])
 }
@@ -858,6 +860,7 @@ model Commission {
   dealerAmount   Int             @default(0)
   dealerPayoutId String?
   dealerPayout   DealerPayout?   @relation(fields: [dealerPayoutId], references: [id], onDelete: SetNull)
+  reversals      ChannelReversal[]
   createdAt      DateTime        @default(now())
 
   @@index([shopId, createdAt])
@@ -1080,6 +1083,10 @@ model Dealer {
   commissions Commission[]
   payouts     DealerPayout[]
   bankAccount DealerBankAccount?
+
+  /// Set for a Regional Channel Partner (see channel-commission.ts).
+  channelPartnerId String?          @unique
+  channelPartner   ReferralPartner? @relation(fields: [channelPartnerId], references: [id])
 }
 
 /// Dealer asks for their commission share to be paid; the admin transfers it and records the UTR.
@@ -1089,6 +1096,11 @@ model DealerPayout {
   dealer          Dealer           @relation(fields: [dealerId], references: [id])
   orderCount      Int
   amount          Int
+  /// Channel Partners only: amount = grossAmount - recoveredAmount - tdsAmount.
+  grossAmount     Int?
+  recoveredAmount Int              @default(0)
+  tdsBps          Int?
+  tdsAmount       Int              @default(0)
   status          SettlementStatus @default(PENDING)
   requestedById   String?
   bankSnapshot    Json?
@@ -1102,6 +1114,8 @@ model DealerPayout {
   updatedAt       DateTime         @updatedAt
 
   commissions Commission[]
+
+  reversals ChannelReversal[]
 
   @@index([dealerId, status])
 }
@@ -1911,6 +1925,7 @@ model ReferralPartner {
   rewards             ReferralReward[]
   payouts             ReferralPayout[]
   channelApplications ChannelApplication[]
+  channelDealer       Dealer?
 
   @@index([panHash])
   @@index([accountHash])
@@ -2036,4 +2051,23 @@ model ChannelApplication {
 
   @@index([partnerId, createdAt])
   @@index([status])
+}
+
+/// Channel Partner commission taken back after a refund, or by the admin (fraud, excluded order). Deducted from the
+/// next payout.
+model ChannelReversal {
+  id           String        @id @default(cuid())
+  commissionId String
+  commission   Commission    @relation(fields: [commissionId], references: [id], onDelete: Cascade)
+  refundId     String?       @unique
+  refund       Refund?       @relation(fields: [refundId], references: [id], onDelete: SetNull)
+  amount       Int
+  reason       String
+  payoutId     String?
+  payout       DealerPayout? @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+  createdById  String?
+  createdAt    DateTime      @default(now())
+
+  @@index([commissionId])
+  @@index([payoutId])
 }

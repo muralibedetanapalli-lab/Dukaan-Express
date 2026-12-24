@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { NotificationBell } from "@/components/shared/notification-bell";
 import { api } from "@/lib/api-client";
 
-export function ReferChrome({ name, shopOwner, children }: { name: string; shopOwner: boolean; children: React.ReactNode }) {
+export function ReferChrome({ name, back, children }: { name: string; back: { href: string; label: string } | null; children: React.ReactNode }) {
   async function logout() {
     await api("/auth/logout", { method: "POST" }).catch(() => undefined);
     window.location.replace("/login/staff");
@@ -15,9 +15,9 @@ export function ReferChrome({ name, shopOwner, children }: { name: string; shopO
     <div className="min-h-dvh bg-muted/30">
       <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-5xl items-center gap-3 px-4">
-          {shopOwner && (
-            <Button asChild variant="ghost" size="icon" aria-label="Back to my shop">
-              <Link href="/shop">
+          {back && (
+            <Button asChild variant="ghost" size="icon" aria-label={back.label}>
+              <Link href={back.href}>
                 <ArrowLeft className="size-5" />
               </Link>
             </Button>
@@ -30,7 +30,7 @@ export function ReferChrome({ name, shopOwner, children }: { name: string; shopO
             <span className="block truncate text-xs text-muted-foreground">{name}</span>
           </span>
           <NotificationBell />
-          {!shopOwner && (
+          {!back && (
             <Button variant="ghost" size="icon" onClick={logout} aria-label="Log out">
               <LogOut className="size-4" />
             </Button>

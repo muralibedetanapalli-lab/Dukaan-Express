@@ -271,7 +271,7 @@ describe("custom deals: a share of the money received", () => {
 
 describe("Regional Channel Partner", () => {
   const form = zChannelApply.parse({ territory: "South Bengaluru", address: "12, 4th Cross, Jayanagar, Bengaluru 560041", experience: "Five people in sales across the area for six years" });
-  const terms = { territory: "South Bengaluru", startDate: "2027-01-01", termMonths: 12, noticeDays: 30, commercialTerms: "As per the commission schedule.", extraTerms: "" };
+  const terms = { territory: "South Bengaluru", startDate: "2027-01-01", termMonths: 12, noticeDays: 30, shareBps: 2000, commercialTerms: "As per the commission schedule.", extraTerms: "" };
   const meta = { ip: "ip", userAgent: null };
 
   beforeEach(async () => {

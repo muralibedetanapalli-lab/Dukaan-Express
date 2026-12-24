@@ -11,7 +11,7 @@ const RULES: { prefix: string; roles: Role[]; login: string }[] = [
   { prefix: "/shop", roles: ["SHOP_OWNER", "CASHIER"], login: "/login/staff" },
   { prefix: "/dealer", roles: ["DEALER"], login: "/login/staff" },
   { prefix: "/rider", roles: ["RIDER"], login: "/login/staff" },
-  { prefix: "/refer", roles: ["REFERRER", "SHOP_OWNER"], login: "/login/staff" },
+  { prefix: "/refer", roles: ["REFERRER", "SHOP_OWNER", "DEALER"], login: "/login/staff" },
   { prefix: "/checkout", roles: ["CUSTOMER"], login: "/login" },
   { prefix: "/orders", roles: ["CUSTOMER"], login: "/login" },
   { prefix: "/account", roles: ["CUSTOMER"], login: "/login" },

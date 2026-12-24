@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { BadgeCheck, Bike, BookOpen, Handshake, IndianRupee, LayoutDashboard, LogOut, Store } from "lucide-react";
+import { BadgeCheck, Bike, BookOpen, Gift, Handshake, IndianRupee, LayoutDashboard, LogOut, Store } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { NotificationBell } from "@/components/shared/notification-bell";
@@ -18,7 +18,7 @@ const NAV = [
   { href: "/dealer/help", label: "Knowledge base", short: "Help", icon: BookOpen },
 ];
 
-export function DealerChrome({ name, regions, pending, ridersToVerify = 0, children }: { name: string; regions: string[]; pending: number; ridersToVerify?: number; children: React.ReactNode }) {
+export function DealerChrome({ name, regions, pending, ridersToVerify = 0, channel = false, refer = false, children }: { name: string; regions: string[]; pending: number; ridersToVerify?: number; channel?: boolean; refer?: boolean; children: React.ReactNode }) {
   const path = usePathname();
   const router = useRouter();
 
@@ -43,13 +43,20 @@ export function DealerChrome({ name, regions, pending, ridersToVerify = 0, child
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-sm leading-tight font-bold">{name}</span>
-                <span className="block truncate text-xs text-muted-foreground">Dealer · {regions.length ? regions.join(", ") : "Area set by first shop"}</span>
+                <span className="block truncate text-xs text-muted-foreground">{channel ? "Channel Partner" : "Dealer"} · {regions.length ? regions.join(", ") : "Area set by first shop"}</span>
               </span>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-56">
               <DropdownMenuLabel>Regions</DropdownMenuLabel>
               <p className="px-2 pb-1.5 text-xs text-muted-foreground">{regions.length ? regions.join(", ") : "Your first shop's pincode becomes your area"}</p>
               <DropdownMenuSeparator />
+              {refer && (
+                <DropdownMenuItem asChild>
+                  <Link href="/refer">
+                    <Gift /> Refer &amp; Earn
+                  </Link>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={logout}>
                 <LogOut /> Log out
               </DropdownMenuItem>

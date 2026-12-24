@@ -28,6 +28,8 @@ export const zChannelDetails = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a start date"),
   termMonths: z.number().int().min(1).max(120),
   noticeDays: z.number().int().min(0).max(365),
+  /** Share of our commission on orders their shops deliver. */
+  shareBps: z.number().int().min(0).max(10_000).default(2000),
   commercialTerms: z.string().trim().min(10, "Enter the commercial terms").max(4000),
   extraTerms: z.string().max(4000).default(""),
 });

@@ -7,9 +7,11 @@ import type { SessionUser } from "@/server/auth/session";
 import { decryptField, encryptField } from "@/server/crypto";
 import { zPhone } from "@/server/http";
 import type { Prisma } from "@/generated/prisma/client";
-import { formatINR } from "@/lib/money";
+import { applyBps, formatINR } from "@/lib/money";
 import { audit } from "./audit";
 import { createShop, zShopInput } from "./admin";
+import { assertChannelActive } from "./channel-commission";
+import { getSettings } from "./settings";
 import { notifyAdmins, notifyShop, notifyUsers } from "./notification";
 import { PAYOUT_METHODS, toView, type BankInput, type BankView } from "./payout";
 import { holdWelcome, sendWelcome } from "./welcome";
@@ -25,6 +27,7 @@ import { holdWelcome, sendWelcome } from "./welcome";
  *   queue) or rejects (orders return to the shop's balance).
  * - On every delivered order of their shops the dealer earns `commissionShareBps` of the platform commission
  *   (Commission.dealerAmount). They request it like shops do; the admin pays and records the UTR.
+ * - Regional Channel Partners use the same screens, with stricter earning rules and TDS (see channel-commission.ts).
  */
 
 const actorOf = (u: SessionUser) => ({ id: u.id, role: u.role });
@@ -50,7 +53,7 @@ export const zDealerUpdate = z.object({
 });
 
 /** Regions held by another dealer can't be given away silently: one dealer per region. */
-async function setRegions(tx: Prisma.TransactionClient, dealerId: string, regionIds: string[]) {
+export async function setRegions(tx: Prisma.TransactionClient, dealerId: string, regionIds: string[]) {
   const taken = await tx.serviceArea.findMany({
     where: { id: { in: regionIds }, dealerId: { not: null, notIn: [dealerId] } },
     select: { city: true, dealer: { select: { user: { select: { name: true } } } } },
@@ -171,6 +174,7 @@ async function claimFirstRegion(actor: SessionUser, dealerId: string, a: { city:
 
 export async function dealerOnboardShop(actor: SessionUser, input: z.infer<typeof zDealerShopInput>) {
   const dealerId = requireDealer(actor);
+  await assertChannelActive(dealerId);
   const regions = await db.serviceArea.findMany({ where: { dealerId }, select: { id: true, city: true, pincodes: true } });
   if (regions.length && !regionFor(regions, input.address)) {
     const where = regions.map((r) => (r.pincodes.length ? `${r.city} ${r.pincodes.join(", ")}` : r.city)).join("; ");
@@ -247,7 +251,11 @@ export async function reviewShopPayout(actor: SessionUser, id: string, decision:
 
 export async function dealerBalance(dealerId: string) {
   const a = await db.commission.aggregate({ where: { dealerId, dealerPayoutId: null, dealerAmount: { gt: 0 } }, _sum: { dealerAmount: true }, _count: true });
-  return { orders: a._count, amount: a._sum.dealerAmount ?? 0 };
+  // Refunded orders of a Channel Partner; always none for ordinary dealers.
+  const back = await db.channelReversal.aggregate({ where: { payoutId: null, commission: { dealerId } }, _sum: { amount: true } });
+  const gross = a._sum.dealerAmount ?? 0;
+  const toRecover = back._sum.amount ?? 0;
+  return { orders: a._count, gross, toRecover, amount: gross - toRecover };
 }
 
 export async function getDealerBank(dealerId: string): Promise<BankView | null> {
@@ -285,22 +293,33 @@ export async function requestDealerPayout(actor: SessionUser) {
   const dealerId = requireDealer(actor);
   const bank = await getDealerBank(dealerId);
   if (!bank) throw badRequest("Add your bank account before requesting a payout");
+  const channel = (await db.dealer.findUniqueOrThrow({ where: { id: dealerId }, select: { channelPartnerId: true } })).channelPartnerId !== null;
+  const tdsBps = channel ? (await getSettings(true)).referral.tdsBps : null;
+  if (channel && tdsBps === null) throw badRequest("The TDS rate isn't set yet. Please contact support.");
   const payout = await db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Dealer" WHERE id = ${dealerId} FOR UPDATE`;
     const open = await tx.dealerPayout.findFirst({ where: { dealerId, status: { in: [...OPEN] } }, select: { id: true } });
     if (open) throw conflict("You already have a payout request in progress");
     const rows = await tx.commission.findMany({ where: { dealerId, dealerPayoutId: null, dealerAmount: { gt: 0 } }, select: { id: true, dealerAmount: true } });
     if (!rows.length) throw badRequest("No commission waiting for payout yet");
+    const back = channel ? await tx.channelReversal.findMany({ where: { payoutId: null, commission: { dealerId } }, select: { id: true, amount: true } }) : [];
+    const gross = rows.reduce((s, r) => s + r.dealerAmount, 0);
+    const recovered = back.reduce((s, r) => s + r.amount, 0);
+    const due = gross - recovered;
+    if (due <= 0) throw badRequest("Nothing to withdraw: refunded orders are more than your new earnings");
+    const tds = tdsBps === null ? 0 : applyBps(due, tdsBps);
     const p = await tx.dealerPayout.create({
       data: {
         dealerId,
         orderCount: rows.length,
-        amount: rows.reduce((s, r) => s + r.dealerAmount, 0),
+        amount: due - tds,
+        ...(channel ? { grossAmount: gross, recoveredAmount: recovered, tdsBps, tdsAmount: tds } : {}),
         requestedById: actor.id,
         bankSnapshot: { accountHolderName: bank.accountHolderName, accountLast4: bank.accountLast4, ifsc: bank.ifsc, bankName: bank.bankName, upiId: bank.upiId } as Prisma.InputJsonValue,
       },
     });
     const claimed = await tx.commission.updateMany({ where: { id: { in: rows.map((r) => r.id) }, dealerPayoutId: null }, data: { dealerPayoutId: p.id } });
+    if (back.length) await tx.channelReversal.updateMany({ where: { id: { in: back.map((r) => r.id) }, payoutId: null }, data: { payoutId: p.id } });
     if (claimed.count !== rows.length) throw conflict("Balance changed while creating the payout. Please try again.");
     return p;
   });
@@ -316,6 +335,7 @@ export async function cancelDealerPayout(actor: SessionUser, id: string) {
     if (!p) throw notFound("Payout");
     if (p.status !== "PENDING") throw conflict("Only a pending request can be cancelled");
     await tx.commission.updateMany({ where: { dealerPayoutId: id }, data: { dealerPayoutId: null } });
+    await tx.channelReversal.updateMany({ where: { payoutId: id }, data: { payoutId: null } });
     await tx.dealerPayout.update({ where: { id }, data: { status: "CANCELLED" } });
   });
   await audit(actorOf(actor), "dealer_payout.cancel", "DealerPayout", id);
@@ -349,6 +369,7 @@ export async function rejectDealerPayout(actor: SessionUser, id: string, reason:
     if (!row) throw notFound("Payout");
     if (!(OPEN as readonly string[]).includes(row.status)) throw conflict(`Payout is already ${row.status.toLowerCase()}`);
     await tx.commission.updateMany({ where: { dealerPayoutId: id }, data: { dealerPayoutId: null } });
+    await tx.channelReversal.updateMany({ where: { payoutId: id }, data: { payoutId: null } });
     await tx.dealerPayout.update({ where: { id }, data: { status: "REJECTED", rejectionReason: reason } });
     return row;
   });

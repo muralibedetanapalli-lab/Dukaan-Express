@@ -58,7 +58,9 @@ export default async function DealersPage() {
             {dealers.map((d) => (
               <TableRow key={d.id}>
                 <TableCell>
-                  <p className="font-semibold">{d.user.name}</p>
+                  <p className="font-semibold">
+                    {d.user.name} {d.channelPartnerId && <Pill tone="info">Channel Partner</Pill>}
+                  </p>
                   <p className="text-xs text-muted-foreground">
                     {d.user.email} · {d.user.phone}
                   </p>

@@ -12,6 +12,7 @@ import { formatINR } from "@/lib/money";
 import { audit } from "./audit";
 import { notifyAdmins, notifyUsers } from "./notification";
 import { PAYOUT_METHODS, toView, type BankInput, type BankView } from "./payout";
+import { assertChannelActive } from "./channel-commission";
 import { requireDealer } from "./dealer";
 import { requireRider } from "./delivery";
 
@@ -58,6 +59,7 @@ export const zRiderUpdate = z.object({
 export async function createRider(actor: SessionUser, input: z.infer<typeof zRiderInput>) {
   const dealerId = actor.role === "DEALER" ? requireDealer(actor) : input.dealerId || null;
   if (actor.role !== "DEALER" && actor.role !== "SUPER_ADMIN") throw forbidden();
+  if (actor.role === "DEALER" && dealerId) await assertChannelActive(dealerId);
   if (dealerId && !(await db.dealer.findUnique({ where: { id: dealerId } }))) throw notFound("Dealer");
   const password = input.password || temporaryPassword();
   if (!passwordPolicy.test(password)) throw badRequest(passwordPolicy.message);

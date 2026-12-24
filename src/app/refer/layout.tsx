@@ -7,9 +7,9 @@ export const metadata = { title: "Refer & Earn" };
 
 export default async function ReferLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUser();
-  if (!user || (user.role !== "REFERRER" && user.role !== "SHOP_OWNER")) redirect("/login/staff?next=/refer");
+  if (!user || !["REFERRER", "SHOP_OWNER", "DEALER"].includes(user.role)) redirect("/login/staff?next=/refer");
   return (
-    <ReferChrome name={user.name ?? "Referrer"} shopOwner={user.role === "SHOP_OWNER"}>
+    <ReferChrome name={user.name ?? "Referrer"} back={user.role === "SHOP_OWNER" ? { href: "/shop", label: "Back to my shop" } : user.role === "DEALER" ? { href: "/dealer", label: "Back to Channel Partner home" } : null}>
       {children}
     </ReferChrome>
   );

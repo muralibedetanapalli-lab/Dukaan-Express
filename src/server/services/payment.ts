@@ -256,6 +256,9 @@ export async function markRefundProcessed(providerRefundId: string) {
   });
   if (r.count === 0) return;
   const refund = await db.refund.findUniqueOrThrow({ where: { providerRefundId }, include: { order: { include: { refunds: true } }, payment: true } });
+  // A Channel Partner doesn't keep commission on refunded money. The cron retries if this fails.
+  const { reverseRefunded } = await import("./channel-commission");
+  await reverseRefunded(refund.orderId).catch((e) => console.warn("[refund] channel commission not taken back yet", e));
   const total = refund.order.refunds.filter((x) => x.status === "PROCESSED").reduce((s, x) => s + x.amount, 0);
   if (refund.payment) {
     const full = total >= refund.payment.amount;

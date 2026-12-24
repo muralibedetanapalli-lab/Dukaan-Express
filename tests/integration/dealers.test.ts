@@ -150,12 +150,12 @@ describe("dealers (integration)", () => {
     expect(paid.status).toBe("PAID");
 
     // Dealer commission payout.
-    expect(await dealerBalance(dealerId)).toEqual({ orders: 1, amount: 1350 });
+    expect(await dealerBalance(dealerId)).toMatchObject({ orders: 1, amount: 1350, toRecover: 0 });
     await expect(requestDealerPayout(actor)).rejects.toThrow(/bank account/i);
     await saveDealerBank(actor, zBankInput.parse(BANK));
     const dp = await requestDealerPayout(actor);
     expect(dp).toMatchObject({ amount: 1350, orderCount: 1, status: "PENDING" });
-    expect(await dealerBalance(dealerId)).toEqual({ orders: 0, amount: 0 });
+    expect(await dealerBalance(dealerId)).toMatchObject({ orders: 0, amount: 0, toRecover: 0 });
     await expect(requestDealerPayout(actor)).rejects.toMatchObject({ status: 409 });
     expect((await markDealerPayoutPaid(asUser(f.admin), dp.id, { reference: "UTR9", payoutMethod: "UPI" })).status).toBe("PAID");
   });

@@ -14,6 +14,7 @@ import { eligibleShops } from "./location";
 import { getSettings } from "./settings";
 import { audit } from "./audit";
 import { notifyAdmins, notifyCustomer, notifyShop, signalUsers, shopOwnerUserIds, customerUserId, adminUserIds } from "./notification";
+import { dealerShare } from "./channel-commission";
 import { initiateRefund } from "./payment";
 import { isCashfreeLive } from "@/server/integrations/cashfree";
 
@@ -348,7 +349,7 @@ export async function transitionOrder(orderId: string, to: OrderStatusKey, actor
         await tx.order.update({ where: { id: orderId }, data: { paymentStatus: "CAPTURED" } });
       }
       // The shop's regional dealer (if any) earns a share of the platform commission, fixed at delivery.
-      const dealer = (await tx.shop.findUnique({ where: { id: order.shopId }, select: { dealer: { select: { id: true, commissionShareBps: true } } } }))?.dealer;
+      const dealer = (await tx.shop.findUnique({ where: { id: order.shopId }, select: { dealer: { select: { id: true, commissionShareBps: true, channelPartnerId: true } } } }))?.dealer;
       // Own / self-booked delivery: the shop keeps the delivery fee (zero when self-booked); on cash orders it also already holds the customer's cash,
       // so that cash is netted off its earnings (the platform's commission then comes out of the shop balance).
       const mode = (await tx.shipment.findUnique({ where: { orderId }, select: { mode: true } }))?.mode;
@@ -363,7 +364,7 @@ export async function transitionOrder(orderId: string, to: OrderStatusKey, actor
           amount: order.commissionAmount,
           shopEarning,
           dealerId: dealer?.id ?? null,
-          dealerAmount: dealer ? applyBps(order.commissionAmount, dealer.commissionShareBps) : 0,
+          dealerAmount: dealer ? await dealerShare(tx, dealer, order.shopId, order.commissionAmount) : 0,
         },
         update: {},
       });

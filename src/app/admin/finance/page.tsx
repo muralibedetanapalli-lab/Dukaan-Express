@@ -6,7 +6,7 @@ import { PageHeader, StatCard } from "@/components/shared/misc";
 import { Pill } from "@/components/shared/status-badge";
 import { bpsToPercent, formatINR } from "@/lib/money";
 import { fmtDate, fmtDateTime } from "@/lib/format";
-import { payoutStatus } from "@/lib/payout";
+import { payoutSum, payoutStatus } from "@/lib/payout";
 import { revealBankAccount } from "@/server/services/payout";
 import { revealDealerBank } from "@/server/services/dealer";
 import { revealRiderBank } from "@/server/services/rider";
@@ -176,6 +176,7 @@ export default async function FinancePage() {
                   <p className="text-xs text-muted-foreground">
                     Commission share from {p.orderCount} delivered orders · {fmtDateTime(p.createdAt)}
                   </p>
+                  {p.grossAmount !== null && <p className="text-xs text-muted-foreground">Channel Partner: {payoutSum(p)}</p>}
                 </div>
                 <BankDetails bank={dealerBanks.get(p.dealerId) ?? null} missing="This dealer hasn't added a bank account yet." />
                 <div className="flex gap-2 md:flex-col">
@@ -202,7 +203,10 @@ export default async function FinancePage() {
                 <TableRow key={p.id}>
                   <TableCell className="font-semibold">{p.dealer.user.name}</TableCell>
                   <TableCell className="text-xs">{fmtDate(p.createdAt)}</TableCell>
-                  <TableCell className="text-right font-semibold">{formatINR(p.amount)}</TableCell>
+                  <TableCell className="text-right font-semibold">
+                    {formatINR(p.amount)}
+                    {p.grossAmount !== null && <span className="block text-xs font-normal text-muted-foreground">{payoutSum(p)}</span>}
+                  </TableCell>
                   <TableCell>
                     <Pill tone={payoutStatus(p.status).tone}>{payoutStatus(p.status).label}</Pill>
                     {p.status === "REJECTED" && p.rejectionReason && <p className="mt-0.5 max-w-48 text-xs text-muted-foreground">{p.rejectionReason}</p>}

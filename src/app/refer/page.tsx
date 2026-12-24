@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Clock, Gift, Store, Wallet } from "lucide-react";
 import QRCode from "qrcode";
 import { getSessionUser } from "@/server/auth/session";
@@ -29,6 +30,8 @@ export default async function ReferPage() {
     </p>
   );
 
+  // Ordinary dealers have no Refer & Earn account.
+  if (!o && user.role === "DEALER") redirect("/dealer");
   if (!o) {
     return (
       <Card className="mx-auto max-w-xl gap-4 p-6">

@@ -8,6 +8,7 @@ import { expireUnpaidOrders, reconcileRefunds } from "@/server/services/payment"
 import { expireUnpaidBulkOrders } from "@/server/services/bulk";
 import { expirePlans } from "@/server/services/subscription";
 import { addMissedRewards, syncCustomDeals } from "@/server/services/referral";
+import { reverseRefunded } from "@/server/services/channel-commission";
 import { transitionOrder, SYSTEM } from "@/server/services/order";
 import { getSettings } from "@/server/services/settings";
 import { sweepWaitingDeliveries } from "@/server/services/delivery";
@@ -42,6 +43,7 @@ export async function GET(req: NextRequest) {
     });
 
     await addMissedRewards().catch((e) => console.warn("[cron] referral rewards failed", e));
+    await reverseRefunded().catch((e) => console.warn("[cron] channel commission refunds failed", e));
     await syncCustomDeals().catch((e) => console.warn("[cron] custom deal rewards failed", e));
 
     const acceptCutoff = new Date(Date.now() - settings.order.shopAcceptTimeoutMinutes * 60_000);

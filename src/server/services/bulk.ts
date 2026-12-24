@@ -543,7 +543,8 @@ async function complete(id: string, from: BulkOrderStatus[]) {
         // Online: the platform holds the money. On delivery: the seller holds it and owes the commission.
         shopEarning: online ? o.subtotal - amount + o.deliveryFee : -amount,
         dealerId: dealer?.id ?? null,
-        dealerAmount: dealer ? applyBps(amount, dealer.commissionShareBps) : 0,
+        // Channel Partners earn on customer orders only.
+        dealerAmount: dealer && !dealer.channelPartnerId ? applyBps(amount, dealer.commissionShareBps) : 0,
       },
     });
   });

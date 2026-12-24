@@ -10,11 +10,14 @@ import { fmtAgo, fmtDate } from "@/lib/format";
 import { bpsToPercent, formatINR } from "@/lib/money";
 import { planLabel } from "@/lib/plans";
 import { CHANNEL_STATUS, REWARD_KIND } from "@/lib/referral";
+import { db } from "@/server/db";
+import { istToday } from "@/server/services/agreement";
+import { termEnd } from "@/lib/agreement-template";
 import { channelAdmin } from "@/server/services/channel";
 import { referralAdmin, takenBack } from "@/server/services/referral";
 import { getSettings } from "@/server/services/settings";
 import { CopyValue } from "../finance/finance-actions";
-import { ChannelAgreementButton } from "./channel-actions";
+import { ChannelAgreementButton, ChannelLoginButton } from "./channel-actions";
 import { ApproveCustom, PayReferrer, ReferralSettings, SyncDeals } from "./referral-actions";
 
 export const metadata = { title: "Refer & Earn" };
@@ -34,9 +37,16 @@ function Flags({ items }: { items: string[] }) {
 }
 
 export default async function AdminReferralsPage() {
-  const [d, settings, channel] = await Promise.all([referralAdmin(), getSettings(true), channelAdmin()]);
+  const [d, settings, channel, areas] = await Promise.all([
+    referralAdmin(),
+    getSettings(true),
+    channelAdmin(),
+    db.serviceArea.findMany({ orderBy: [{ state: "asc" }, { city: "asc" }], select: { id: true, city: true, state: true, pincodes: true, dealer: { select: { id: true, user: { select: { name: true } } } } } }),
+  ]);
+  const regions = areas.map((a) => ({ id: a.id, label: `${a.city}${a.pincodes.length ? ` ${a.pincodes.join(", ")}` : ""}, ${a.state}`, dealerId: a.dealer?.id ?? null, dealerName: a.dealer?.user.name ?? null }));
   const r = settings.referral;
   const now = new Date();
+  const today = istToday();
   const applied = channel.filter((c) => c.status === "SUBMITTED").length;
   const ready = d.pending.filter((x) => x.eligibleAt <= now).length;
   const owed = d.toPay.reduce((s, p) => s + p.gross - p.recovered, 0);
@@ -194,6 +204,7 @@ export default async function AdminReferralsPage() {
                 </div>
                 <div className="flex gap-1">
                   {c.partner.status === "SUSPENDED" && <Pill tone="danger">Suspended</Pill>}
+                  {c.status === "ACTIVE" && termEnd(c.draft.startDate, c.draft.termMonths) < today && <Pill tone="danger">Term ended</Pill>}
                   <Pill tone={CHANNEL_STATUS[c.status].tone}>{CHANNEL_STATUS[c.status].label}</Pill>
                 </div>
               </div>
@@ -206,7 +217,27 @@ export default async function AdminReferralsPage() {
               <Info label="Team and experience" value={c.experience} />
               {c.reason && <Info label="Reason" value={c.reason} />}
               {c.acceptedAt && <Info label="Signed" value={`${c.acceptedName} on ${fmtDate(c.acceptedAt)} · ${c.agreementNumber}`} />}
+              {c.partner.channelDealer && c.status === "ACTIVE" && (
+                <Info
+                  label="Channel Partner login"
+                  value={`${c.partner.channelDealer.user.email} · ${bpsToPercent(c.partner.channelDealer.commissionShareBps)} of our commission · ${c.partner.channelDealer._count.shops} ${c.partner.channelDealer._count.shops === 1 ? "shop" : "shops"} · ${c.partner.channelDealer.regions.map((x) => x.city).join(", ") || "no region yet"}`}
+                />
+              )}
               <div className="flex flex-wrap gap-2">
+                {c.status === "ACTIVE" && (
+                  <ChannelLoginButton
+                    id={c.id}
+                    name={c.partner.user.name ?? "Referrer"}
+                    ownLogin={c.partner.user.role === "REFERRER"}
+                    dealer={c.partner.channelDealer && { id: c.partner.channelDealer.id, regionIds: c.partner.channelDealer.regions.map((x) => x.id) }}
+                    regions={regions}
+                  />
+                )}
+                {c.partner.channelDealer && (c.status === "ACTIVE" || c.status === "ENDED") && (
+                  <Link href={`/admin/referrals/channel/${c.partner.channelDealer.id}`} className="self-center text-sm font-semibold text-primary hover:underline">
+                    Orders and commission
+                  </Link>
+                )}
                 {(c.status === "SUBMITTED" || c.status === "AGREEMENT_SENT") && <ChannelAgreementButton id={c.id} name={c.partner.user.name ?? "Referrer"} initial={c.draft} sent={c.status === "AGREEMENT_SENT"} />}
                 {c.acceptedAt && (
                   <a href={`/api/v1/referral/channel/${c.id}/pdf`} target="_blank" className="self-center text-sm font-semibold text-primary hover:underline">
@@ -220,7 +251,7 @@ export default async function AdminReferralsPage() {
                     requireReason
                     destructive
                     variant="outline"
-                    confirm={c.status === "ACTIVE" ? { title: "End this appointment?", description: "Their referral rewards continue. They see your reason.", label: "End" } : { title: "Decline this application?", description: "They see your reason and can apply again later.", label: "Decline" }}
+                    confirm={c.status === "ACTIVE" ? { title: "End this appointment?", description: "Their shops, riders and regions come back to you and they stop earning on orders. What they earned so far can still be withdrawn, and referral rewards continue. They see your reason.", label: "End" } : { title: "Decline this application?", description: "They see your reason and can apply again later.", label: "Decline" }}
                     success={c.status === "ACTIVE" ? "Ended" : "Declined"}
                   >
                     {c.status === "ACTIVE" ? "End appointment" : "Decline"}

@@ -2,13 +2,14 @@ import { CheckCircle2, Clock, ExternalLink, Wallet } from "lucide-react";
 import { getSessionUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { dealerBalance, getDealerBank } from "@/server/services/dealer";
+import { getSettings } from "@/server/services/settings";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PageHeader, StatCard } from "@/components/shared/misc";
 import { Pill } from "@/components/shared/status-badge";
 import { bpsToPercent, formatINR } from "@/lib/money";
 import { fmtDate, fmtDateTime } from "@/lib/format";
-import { payoutStatus } from "@/lib/payout";
+import { payoutStatus, payoutSum } from "@/lib/payout";
 import { BankAccountCard, CancelPayoutButton, RequestPayoutButton } from "@/app/shop/earnings/payout-client";
 
 export const metadata = { title: "My earnings" };
@@ -26,15 +27,17 @@ export default async function DealerEarningsPage() {
       where: { dealerId, dealerAmount: { gt: 0 } },
       orderBy: { createdAt: "desc" },
       take: 30,
-      include: { order: { select: { orderNumber: true } }, bulkOrder: { select: { number: true } }, shop: { select: { name: true } } },
+      include: { order: { select: { orderNumber: true } }, bulkOrder: { select: { number: true } }, shop: { select: { name: true } }, reversals: { where: { amount: { gt: 0 } }, select: { id: true, amount: true, reason: true } } },
     }),
   ]);
+  const channel = dealer.channelPartnerId !== null;
+  const tdsBps = channel ? (await getSettings()).referral.tdsBps : null;
   const open = payouts.find((p) => p.status === "PENDING" || p.status === "PROCESSING") ?? null;
   const disabledReason = !bank ? "Add your bank account below to request payouts." : available.amount <= 0 ? "Nothing to withdraw yet. You earn when your shops' orders are delivered." : null;
 
   return (
     <div className="space-y-5">
-      <PageHeader title="My earnings" description={`You earn ${bpsToPercent(dealer.commissionShareBps)} of the platform commission on every delivered order from your shops.`} />
+      <PageHeader title="My earnings" description={`You earn ${bpsToPercent(dealer.commissionShareBps)} of the platform commission on every delivered ${channel ? "customer order" : "order"} from your shops.${channel ? " Referral rewards are separate, under Refer & Earn." : ""}`} />
 
       <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
         <Card className="gap-4 p-5">
@@ -43,7 +46,7 @@ export default async function DealerEarningsPage() {
           </div>
           <p className="text-4xl font-bold tabular-nums text-primary">{formatINR(available.amount)}</p>
           <p className="text-sm text-muted-foreground">
-            From {available.orders} delivered {available.orders === 1 ? "order" : "orders"} not yet paid out
+            From {available.orders} delivered {available.orders === 1 ? "order" : "orders"} not yet paid out{available.toRecover > 0 ? `, after taking back ${formatINR(available.toRecover)} for refunds` : ""}.{channel ? ` TDS${tdsBps === null ? "" : ` of ${bpsToPercent(tdsBps)}`} is deducted when you withdraw.` : ""}
           </p>
           {open ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/40">
@@ -57,7 +60,7 @@ export default async function DealerEarningsPage() {
             </div>
           ) : (
             <div>
-              <RequestPayoutButton amount={available.amount} orders={available.orders} bank={bank} disabledReason={disabledReason} endpoint="/dealer/earnings/payout" source="(your commission share)" />
+              <RequestPayoutButton amount={available.amount} orders={available.orders} bank={bank} disabledReason={disabledReason} endpoint="/dealer/earnings/payout" source={channel ? "(your commission share, before TDS)" : "(your commission share)"} />
             </div>
           )}
         </Card>
@@ -96,7 +99,10 @@ export default async function DealerEarningsPage() {
                 <TableRow key={p.id}>
                   <TableCell className="text-sm">{fmtDate(p.createdAt)}</TableCell>
                   <TableCell className="text-right">{p.orderCount}</TableCell>
-                  <TableCell className="text-right font-semibold tabular-nums">{formatINR(p.amount)}</TableCell>
+                  <TableCell className="text-right font-semibold tabular-nums">
+                    {formatINR(p.amount)}
+                    {p.grossAmount !== null && <span className="block text-xs font-normal text-muted-foreground">{payoutSum(p)}</span>}
+                  </TableCell>
                   <TableCell>
                     <Pill tone={st.tone}>{st.label}</Pill>
                   </TableCell>
@@ -152,7 +158,14 @@ export default async function DealerEarningsPage() {
                 <TableCell className="text-sm">{c.shop.name}</TableCell>
                 <TableCell className="text-sm">{fmtDate(c.createdAt)}</TableCell>
                 <TableCell className="text-right tabular-nums">{formatINR(c.amount)}</TableCell>
-                <TableCell className="text-right font-semibold tabular-nums text-primary">{formatINR(c.dealerAmount)}</TableCell>
+                <TableCell className="text-right font-semibold tabular-nums text-primary">
+                  {formatINR(c.dealerAmount)}
+                  {c.reversals.map((r) => (
+                    <span key={r.id} className="block text-xs font-normal whitespace-normal text-red-600">
+                      − {formatINR(r.amount)}: {r.reason}
+                    </span>
+                  ))}
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>

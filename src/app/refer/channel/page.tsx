@@ -16,7 +16,7 @@ export default async function ChannelPage() {
   const user = (await getSessionUser())!;
   const p = await partnerOf(user.id);
   if (!p) redirect("/refer");
-  const { paid, needed, application: a } = await channelStatus(p.id);
+  const { paid, needed, application: a, loginEmail } = await channelStatus(p.id);
   const terms = a && (a.status === "AGREEMENT_SENT" || a.acceptedAt) ? termsOf(a) : null;
   const closed = !a || a.status === "DECLINED" || a.status === "WITHDRAWN" || a.status === "ENDED";
   const ready = p.status === "ACTIVE" && paid >= needed;
@@ -47,7 +47,15 @@ export default async function ChannelPage() {
               <CheckCircle2 className="size-4" /> Signed by {a.acceptedName} on {fmtDate(a.acceptedAt)}
             </p>
           )}
+          {a.status === "ACTIVE" && user.role !== "DEALER" && (
+            <p className="text-muted-foreground">{loginEmail ? `Sign in with ${loginEmail} to manage your region, shops and riders.` : "We're setting up your region and shops. You'll get a notification when your Channel Partner screens are ready."}</p>
+          )}
           <div className="flex flex-wrap items-center gap-3">
+            {a.status === "ACTIVE" && user.role === "DEALER" && (
+              <Link href="/dealer" className="font-semibold text-primary hover:underline">
+                Manage shops and riders
+              </Link>
+            )}
             {terms && (
               <a href={`/api/v1/referral/channel/${a.id}/pdf`} target="_blank" className="font-semibold text-primary hover:underline">
                 Agreement (PDF)

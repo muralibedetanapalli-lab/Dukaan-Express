@@ -305,7 +305,7 @@ export async function eventsFeed(cursor: string | null | undefined, limit: numbe
         const rows = await db.dealerPayout.findMany({ where: { status: "PAID", ...after(pos, "updatedAt") }, orderBy: [{ updatedAt: "asc" }, { id: "asc" }], take });
         return rows.map((p) => ({
           pos: [iso(p.updatedAt), p.id] as Pos,
-          item: { id: `dealer_payout.paid:${p.id}`, type: "dealer_payout.paid", occurredAt: iso(p.paidAt ?? p.updatedAt), data: { payoutId: p.id, dealerId: p.dealerId, amount: p.amount, orderCount: p.orderCount, reference: p.reference, method: p.payoutMethod } },
+          item: { id: `dealer_payout.paid:${p.id}`, type: "dealer_payout.paid", occurredAt: iso(p.paidAt ?? p.updatedAt), data: { payoutId: p.id, dealerId: p.dealerId, amount: p.amount, tdsAmount: p.tdsAmount, recoveredAmount: p.recoveredAmount, orderCount: p.orderCount, reference: p.reference, method: p.payoutMethod } },
         }));
       },
     },
