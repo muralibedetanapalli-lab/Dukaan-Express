@@ -165,7 +165,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     try {
       const r = await sendBills(
         pending.map(({ subtotal: _s, total: _t, cashierName: _c, error: _e, ...b }) => b),
-        async (bills) => (await api<{ saved: { clientId: string; id: string; number: number }[] }>("/shop/billing/bills", { body: { bills } })).saved,
+        async (bills) => (await api<{ saved: { clientId: string; id: string; number: number }[] }>("/shop/billing/bills", { body: { bills }, timeoutMs: 20_000 + bills.length * 1_000 })).saved,
       );
       const done = new Set(r.saved.map((s) => s.clientId));
       markRecentSynced(shopId, r.saved);

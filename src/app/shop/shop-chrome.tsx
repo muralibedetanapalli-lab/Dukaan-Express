@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowLeftRight, BookOpen, Boxes, Calculator, ChefHat, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, LayoutGrid, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, UserRound, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
@@ -16,7 +16,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { NotificationBell } from "@/components/shared/notification-bell";
+import { LinkIcon } from "@/components/shared/slow-page";
 import { api, errorMessage } from "@/lib/api-client";
+import { noteSlowOpen, reportSlow } from "@/lib/slow-log";
 import { cn } from "@/lib/utils";
 import { billingLinks } from "./billing/billing-tabs";
 
@@ -129,6 +131,11 @@ export function ShopChrome({
 }) {
   const path = usePathname();
   const router = useRouter();
+  // Report slow moments noted on this phone, now that pages open again.
+  useEffect(() => {
+    noteSlowOpen();
+    void reportSlow((notes) => api("/shop/slow", { body: { notes }, timeoutMs: 20_000 }));
+  }, [path]);
   const [accepting, setAccepting] = useState(shop.acceptingOrders);
   const [collapsed, setCollapsed] = useState(false);
   const multiBranch = !!branch && branch.list.length > 1;
@@ -407,7 +414,7 @@ export function ShopChrome({
                     isActive(n.href) ? "text-primary" : "text-muted-foreground",
                   )}
                 >
-                  <n.icon className="size-5" />
+                  <LinkIcon icon={n.icon} href={n.href} className="size-5" />
                   {n.label}
                 </Link>
               </li>

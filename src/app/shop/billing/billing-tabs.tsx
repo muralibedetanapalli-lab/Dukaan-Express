@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ArrowLeftRight, BookUser, CalendarCheck, ListOrdered, Printer, ReceiptText, Users, UtensilsCrossed, Wallet } from "lucide-react";
+import { LinkIcon } from "@/components/shared/slow-page";
 import { cn } from "@/lib/utils";
 
 // who: "all", "owner" (shop owner only) or "cashier" (owners record expenses and see P&L in Accounts instead).
@@ -58,7 +59,7 @@ export function BillingTabs({
                 on ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:bg-muted",
               )}
             >
-              <t.icon className="size-4" /> {t.label}
+              <LinkIcon icon={t.icon} href={t.href} className="size-4" /> {t.label}
             </Link>
           );
         })}
