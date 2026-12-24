@@ -97,7 +97,7 @@ const EMAIL_CODE_MAX_PER_HOUR = 5;
 const SIGNUP_TOKEN_TTL = "30m";
 const SIGNUP_TOKEN_ISSUER = "dukaan-express:email-verified"; // distinct issuer, so it is never accepted as a session
 
-export type EmailPurpose = "SIGNUP" | "RESET" | "AGREEMENT";
+export type EmailPurpose = "SIGNUP" | "RESET" | "AGREEMENT" | "CHANNEL";
 export const normaliseEmail = (e: string) => e.trim().toLowerCase();
 const emailCodeHash = (email: string, purpose: EmailPurpose, code: string) => sha256(`${purpose}:${email}:${code}:${process.env.JWT_SECRET}`);
 const tokenKey = () => new TextEncoder().encode(process.env.JWT_SECRET);
@@ -120,6 +120,11 @@ export async function issueEmailCode(email: string, purpose: EmailPurpose) {
       subject: `${code} is your code to sign the ${brand} seller agreement`,
       heading: "Sign your seller agreement",
       intro: `Enter this code on the agreement page to confirm and sign your ${brand} seller agreement.`,
+    },
+    CHANNEL: {
+      subject: `${code} is your code to sign the ${brand} Channel Partner agreement`,
+      heading: "Sign your Channel Partner agreement",
+      intro: `Enter this code on the agreement page to confirm and sign your ${brand} Channel Partner agreement.`,
     },
   }[purpose];
   const body = codeEmail({ brand, heading: copy.heading, intro: copy.intro, code, minutes: EMAIL_CODE_TTL_MS / 60_000 });

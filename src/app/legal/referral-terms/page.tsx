@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { getSessionUser } from "@/server/auth/session";
 import { getSettings } from "@/server/services/settings";
-import { formatINR } from "@/lib/money";
+import { bpsToPercent, formatINR } from "@/lib/money";
 import { REFERRAL_TERMS_VERSION } from "@/lib/referral";
 import { legalContext } from "../_lib/context";
 import { Doc, List, Mail, Section } from "../_lib/ui";
@@ -35,14 +35,17 @@ export default async function ReferralTermsPage() {
           </li>
           <li>One reward is earned per paid plan, whatever number of outlets the plan covers.</li>
           <li>If a shop moves from Standard to Pro while its Standard plan is running, you earn the difference between the two rewards.</li>
-          <li>Free plans, free trials, unpaid or cancelled plans, and custom plans are not covered by these rewards.</li>
+          <li>
+            For a custom plan agreed with us, you earn {bpsToPercent(r.customBps)} of the money we actually receive for it, not counting GST, refunds and costs we only pass on. If the shop pays in instalments, you earn on each instalment. This percentage doesn&apos;t apply to Standard and Pro plans.
+          </li>
+          <li>Free plans, free trials, and unpaid or cancelled plans earn nothing.</li>
           <li>Rewards come only from shops you refer yourself. Nothing is earned for bringing in other referrers.</li>
         </List>
       </Section>
       <Section title="3. Renewals">
         <List>
           <li>You earn again each time a shop you referred renews and pays, at the reward rate on that day.</li>
-          <li>If we close the programme to new referrals, you keep earning on renewals of shops you had already referred, unless these terms are changed with notice under section 8.</li>
+          <li>If we close the programme to new referrals, you keep earning on renewals of shops you had already referred, unless these terms are changed with notice under section 9.</li>
         </List>
       </Section>
       <Section title="4. Whose referral it is">
@@ -75,16 +78,23 @@ export default async function ReferralTermsPage() {
           <li>Rewards that were earned honestly and approved are still paid.</li>
         </List>
       </Section>
-      <Section title="8. Changes">
+      <Section title="8. Regional Channel Partner">
+        <List>
+          <li>With {r.channelMinShops} paid and verified shops you can apply to become a Regional Channel Partner. We look at your results, the region, your ability to run it and your record.</li>
+          <li>Reaching the number doesn&apos;t guarantee an appointment. It needs our written approval and a separate signed agreement on the territory, duties and commercial terms.</li>
+          <li>Your referral rewards are kept separate and continue as before.</li>
+        </List>
+      </Section>
+      <Section title="9. Changes">
         <p>We may change future reward rates and these terms with reasonable notice. Rewards already approved are not reduced, except for corrections, refunds, fraud or legal requirements.</p>
       </Section>
-      <Section title="9. Tax and law">
+      <Section title="10. Tax and law">
         <List>
           <li>You are responsible for your own tax returns and registrations. We give you the TDS documents the law requires.</li>
           <li>These terms are governed by the laws of India. We try to settle disputes by discussion first; otherwise the courts at {c.jurisdiction} have jurisdiction.</li>
         </List>
       </Section>
-      <Section title="10. Contact">
+      <Section title="11. Contact">
         <p>
           <Mail to={c.supportEmail} /> · {c.supportPhone}
         </p>

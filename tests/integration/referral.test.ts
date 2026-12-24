@@ -8,8 +8,10 @@ import { sendSignupCode, verifySignupCode } from "@/server/services/auth";
 import { signupPartner, zPartnerSignup } from "@/server/services/partner-signup";
 import {
   addMissedRewards, approveReward, joinReferrals, payReferrer, payoutAmounts, referralFlags, referralOverview, rejectReward, reverseReward,
-  savePan, saveReferralBank, setReferrerStatus, setShopReferrer, signupReferrer, zPan, zReferrerSignup,
+  savePan, saveReferralBank, setReferrerStatus, setShopReferrer, signupReferrer, syncCustomDeals, zPan, zReferrerSignup,
 } from "@/server/services/referral";
+import { applyForChannel, channelPdf, channelStatus, closeChannel, sendChannelAgreement, sendChannelCode, signChannel, withdrawChannel, zChannelApply } from "@/server/services/channel";
+import type { ErpReceipt } from "@/server/services/erp-invoices";
 import { updateSettingsGroup } from "@/server/services/settings";
 import { markPlanPaid, startPlanPayment, verifyPlanPayment } from "@/server/services/subscription";
 import { resetDb } from "./helpers";
@@ -197,5 +199,140 @@ describe("Refer & Earn", () => {
     expect(payoutAmounts(1400_00, 0, 200)).toEqual({ tds: 28_00, net: 1372_00 });
     expect(payoutAmounts(1234_50, 0, 200)).toEqual({ tds: 25_00, net: 1209_50 });
     expect(payoutAmounts(800_00, 0, 0)).toEqual({ tds: 0, net: 800_00 });
+  });
+});
+
+describe("custom deals: a share of the money received", () => {
+  const today = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const receipt = (id: string, net: number, extra: Partial<ErpReceipt> = {}): ErpReceipt => ({ id: `${id}:inv1`, number: `RV-${id}`, date: today(), invoiceNumber: "INV-1", description: "Custom setup", amount: Math.round(net * 1.18), net, ...extra });
+  const sync = (items: ErpReceipt[], voidedPaymentIds: string[] = [], error: string | null = null) => syncCustomDeals({ force: true, receipts: async () => ({ items, voidedPaymentIds, error }) });
+  const reward = (id: string) => db.referralReward.findUniqueOrThrow({ where: { sourceKey: `${id}:inv1` } });
+
+  beforeEach(async () => {
+    await resetDb();
+    await updateSettingsGroup("referral", { enabled: true, tdsBps: 500 }, null);
+  });
+  async function deal() {
+    const { user, p } = await referrer();
+    await details(user);
+    const s = await shop(p.code);
+    await db.shop.update({ where: { id: s.shop.id }, data: { plan: "PAID" } });
+    return { user, p, s };
+  }
+
+  it("rewards 10% of each instalment before GST, once", async () => {
+    const { p } = await deal();
+    expect(await sync([receipt("p1", 20000_00)])).toMatchObject({ added: 1 });
+    expect(await sync([receipt("p1", 20000_00), receipt("p2", 30000_00)])).toMatchObject({ added: 1, changed: 0 });
+    expect(await reward("p1")).toMatchObject({ kind: "CUSTOM", amount: 2000_00, status: "PENDING", partnerId: p.id });
+    expect(await reward("p2")).toMatchObject({ amount: 3000_00 });
+  });
+
+  it("ignores other plans, earlier payments, shops nobody referred, and an ERP that is down", async () => {
+    const { s } = await deal();
+    expect(await sync([receipt("old", 1000_00, { date: "2020-01-01" })])).toMatchObject({ added: 0 });
+    expect(await sync([], [], "down")).toMatchObject({ added: 0, error: "down" });
+    await db.shop.update({ where: { id: s.shop.id }, data: { plan: "PRO" } });
+    expect(await sync([receipt("p1", 1000_00)])).toMatchObject({ added: 0 });
+    await db.shop.update({ where: { id: s.shop.id }, data: { plan: "PAID", referredById: null } });
+    expect(await sync([receipt("p1", 1000_00)])).toMatchObject({ added: 0 });
+  });
+
+  it("leaves out passed-on costs, and follows refunds before the payout", async () => {
+    await deal();
+    await sync([receipt("p1", 20000_00), receipt("p2", 10000_00)]);
+    await ready();
+    const one = await reward("p1");
+    await approveReward(admin, one.id, 5000_00);
+    expect(await reward("p1")).toMatchObject({ amount: 1500_00, status: "APPROVED" });
+    // Part refund of an approved reward: back for approval. A cancelled payment: refused.
+    expect(await sync([receipt("p1", 15000_00)], ["p2"])).toMatchObject({ changed: 2 });
+    expect(await reward("p1")).toMatchObject({ amount: 1000_00, status: "PENDING", excludedAmount: 5000_00 });
+    expect(await reward("p2")).toMatchObject({ status: "REJECTED" });
+    await expect(approveReward(admin, one.id, 15000_00)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("takes back only the refunded part of a paid reward, once, from the next payout", async () => {
+    const { p, user } = await deal();
+    await sync([receipt("p1", 20000_00)]);
+    await ready();
+    await approveReward(admin, (await reward("p1")).id);
+    await payReferrer(admin, p.id, transfer(1900_00));
+    expect(await sync([receipt("p1", 15000_00)])).toMatchObject({ changed: 1 });
+    expect(await sync([receipt("p1", 15000_00)])).toMatchObject({ changed: 0 });
+    expect((await referralOverview(user.id))!.totals.toRecover).toBe(500_00);
+    await sync([receipt("p1", 15000_00), receipt("p2", 10000_00)]);
+    await ready();
+    await approveReward(admin, (await reward("p2")).id);
+    expect(await payReferrer(admin, p.id, transfer(475_00))).toMatchObject({ grossAmount: 1000_00, recoveredAmount: 500_00, netAmount: 475_00 });
+    expect((await channelStatus(p.id)).paid).toBe(1);
+  });
+});
+
+describe("Regional Channel Partner", () => {
+  const form = zChannelApply.parse({ territory: "South Bengaluru", address: "12, 4th Cross, Jayanagar, Bengaluru 560041", experience: "Five people in sales across the area for six years" });
+  const terms = { territory: "South Bengaluru", startDate: "2027-01-01", termMonths: 12, noticeDays: 30, commercialTerms: "As per the commission schedule.", extraTerms: "" };
+  const meta = { ip: "ip", userAgent: null };
+
+  beforeEach(async () => {
+    await resetDb();
+    await updateSettingsGroup("referral", { enabled: true, tdsBps: 500, channelMinShops: 2 }, null);
+  });
+  async function qualified() {
+    const { user, p } = await referrer();
+    for (let i = 0; i < 2; i++) await (await shop(p.code)).pay("STANDARD");
+    await ready();
+    for (const r of await db.referralReward.findMany()) await approveReward(admin, r.id);
+    return { user, p };
+  }
+
+  it("needs enough approved paid shops, PAN and bank", async () => {
+    const { user, p } = await referrer();
+    const s = await shop(p.code);
+    await s.pay("STANDARD");
+    expect(await channelStatus(p.id)).toMatchObject({ paid: 0, needed: 2 }); // not approved yet
+    await ready();
+    await approveReward(admin, (await db.referralReward.findFirstOrThrow()).id);
+    await s.pay("STANDARD"); // a renewal is the same shop
+    await ready();
+    await approveReward(admin, (await db.referralReward.findFirstOrThrow({ where: { status: "PENDING" } })).id);
+    expect((await channelStatus(p.id)).paid).toBe(1);
+    await expect(applyForChannel(user, form)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("applies once, and is appointed by signing the agreement on screen", async () => {
+    const { user, p } = await qualified();
+    await expect(applyForChannel(user, form)).rejects.toMatchObject({ message: expect.stringContaining("PAN") });
+    await details(user);
+    const two = await Promise.allSettled([applyForChannel(user, form), applyForChannel(user, form)]);
+    expect(two.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    const app = (await channelStatus(p.id)).application!;
+    await expect(sendChannelCode(user)).rejects.toMatchObject({ status: 400 });
+    await sendChannelAgreement(admin, app.id, terms);
+    const first = (await channelStatus(p.id)).application!.agreementNumber!;
+    await sendChannelAgreement(admin, app.id, { ...terms, noticeDays: 60 });
+    const code = (await sendChannelCode(user)).devCode!;
+    const sign = (number: string, c = code) => signChannel(user, { number, name: "Ref One", code: c, agree: true }, meta);
+    await expect(sign(first)).rejects.toMatchObject({ status: 409 });
+    const number = (await channelStatus(p.id)).application!.agreementNumber!;
+    await expect(sign(number, "000000" === code ? "111111" : "000000")).rejects.toMatchObject({ status: 400 });
+    await sign(number);
+    expect((await channelStatus(p.id)).application).toMatchObject({ status: "ACTIVE", acceptedName: "Ref One" });
+    expect((await channelPdf(user, app.id)).pdf.subarray(0, 4).toString()).toBe("%PDF");
+    const other = await referrer();
+    await expect(channelPdf(other.user, app.id)).rejects.toMatchObject({ status: 404 });
+    await expect(withdrawChannel(user)).rejects.toMatchObject({ status: 409 });
+    await closeChannel(admin, app.id, "Moved away");
+    expect((await channelStatus(p.id)).application).toMatchObject({ status: "ENDED" });
+  });
+
+  it("can be declined and applied for again", async () => {
+    const { user, p } = await qualified();
+    await details(user);
+    await applyForChannel(user, form);
+    await closeChannel(admin, (await channelStatus(p.id)).application!.id, "Region already covered");
+    await applyForChannel(user, form);
+    await withdrawChannel(user);
+    expect((await channelStatus(p.id)).application).toMatchObject({ status: "WITHDRAWN" });
   });
 });

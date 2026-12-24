@@ -1907,9 +1907,10 @@ model ReferralPartner {
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
 
-  shops   Shop[]
-  rewards ReferralReward[]
-  payouts ReferralPayout[]
+  shops               Shop[]
+  rewards             ReferralReward[]
+  payouts             ReferralPayout[]
+  channelApplications ChannelApplication[]
 
   @@index([panHash])
   @@index([accountHash])
@@ -1919,6 +1920,7 @@ enum ReferralRewardKind {
   NEW // the shop's first paid plan
   RENEWAL
   UPGRADE // only the difference between the two plans' rewards
+  CUSTOM // a % of one payment received for a custom deal
 }
 
 enum ReferralRewardStatus {
@@ -1928,15 +1930,26 @@ enum ReferralRewardStatus {
   PAID
 }
 
-/// One reward per paid plan purchase of a referred shop. The amount is fixed when the shop pays.
+/// One reward per paid plan purchase of a referred shop (amount fixed when the shop pays), or, for a custom deal,
+/// one per payment recorded in Veloft One: rateBps of (baseAmount - excludedAmount).
 model ReferralReward {
   id             String               @id @default(cuid())
   partnerId      String
   partner        ReferralPartner      @relation(fields: [partnerId], references: [id])
   shopId         String
   shop           Shop                 @relation(fields: [shopId], references: [id])
-  planPurchaseId String               @unique
-  planPurchase   PlanPurchase         @relation(fields: [planPurchaseId], references: [id])
+  planPurchaseId String?              @unique
+  planPurchase   PlanPurchase?        @relation(fields: [planPurchaseId], references: [id])
+  /// Custom deals: the ERP receipt (payment id:invoice id) and what it was for.
+  sourceKey      String?              @unique
+  receiptNumber  String?
+  invoiceNumber  String?
+  description    String?
+  paidOn         DateTime?
+  receivedAmount Int? // with GST
+  baseAmount     Int? // before GST, less refunds
+  excludedAmount Int                  @default(0) // pass-through costs the admin leaves out
+  rateBps        Int?
   kind           ReferralRewardKind
   plan           ShopPlan
   amount         Int // paise, before TDS
@@ -1949,6 +1962,7 @@ model ReferralReward {
   payout         ReferralPayout?      @relation("PaidIn", fields: [payoutId], references: [id])
   /// Paid, then the shop was refunded: taken back from the next payout.
   reversedAt     DateTime?
+  reversedAmount Int? // null = all of it
   recoveredInId  String?
   recoveredIn    ReferralPayout?      @relation("RecoveredIn", fields: [recoveredInId], references: [id])
   createdAt      DateTime             @default(now())
@@ -1982,4 +1996,44 @@ model ReferralPayout {
   recovered ReferralReward[] @relation("RecoveredIn")
 
   @@index([partnerId, paidAt])
+}
+
+enum ChannelApplicationStatus {
+  SUBMITTED
+  AGREEMENT_SENT // the partner can read and sign it
+  ACTIVE // signed: appointed as Regional Channel Partner
+  DECLINED
+  WITHDRAWN
+  ENDED
+}
+
+/// A referrer with enough paid shops applies to become a Regional Channel Partner. Appointed only by signing a
+/// separate agreement prepared by the admin.
+model ChannelApplication {
+  id                String                   @id @default(cuid())
+  partnerId         String
+  partner           ReferralPartner          @relation(fields: [partnerId], references: [id])
+  status            ChannelApplicationStatus @default(SUBMITTED)
+  territory         String // what the partner asks for
+  address           String
+  businessName      String?
+  gstin             String?
+  experience        String
+  outletCount       Int // paid shops when they applied
+  reason            String? // why it was declined or ended
+  decidedAt         DateTime?
+  decidedById       String?
+  details           Json? // what the admin chose for the agreement
+  agreementNumber   String?                  @unique
+  terms             Json? // frozen when sent
+  sentAt            DateTime?
+  acceptedAt        DateTime?
+  acceptedName      String?
+  acceptedIp        String?
+  acceptedUserAgent String?
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+
+  @@index([partnerId, createdAt])
+  @@index([status])
 }

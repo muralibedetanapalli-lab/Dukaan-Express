@@ -62,3 +62,32 @@ export async function erpInvoicePdf(shop: ShopRef, invoiceId: string): Promise<{
     return null;
   }
 }
+
+export interface ErpReceipt {
+  id: string; // <payment id>:<invoice id>
+  number: string;
+  date: string; // YYYY-MM-DD
+  invoiceNumber: string;
+  description: string;
+  amount: number; // with GST
+  net: number; // before GST, without yearly plans, less refunds
+}
+
+/**
+ * Money received from the shop, for referral commission on custom deals.
+ * ERP contract: GET {ERP_URL}/api/integrations/dukaan/shop-receipts?shopId=&ownerId=.
+ */
+export async function erpReceiptsFor(shop: ShopRef): Promise<{ items: ErpReceipt[]; voidedPaymentIds: string[]; error: string | null }> {
+  const none = { items: [], voidedPaymentIds: [] };
+  const req = erp("/api/integrations/dukaan/shop-receipts", shop);
+  if (!req) return { ...none, error: "Veloft One isn't connected (ERP_URL and ERP_API_KEY)" };
+  try {
+    const res = await fetch(req.url, req.init);
+    if (!res.ok) return { ...none, error: `Veloft One answered ${res.status}` };
+    const data = ((await res.json()) as { data?: { items: ErpReceipt[]; voidedPaymentIds: string[] } }).data;
+    if (!data?.items || !data.voidedPaymentIds) return { ...none, error: "Veloft One sent an unexpected answer" };
+    return { ...data, error: null };
+  } catch {
+    return { ...none, error: "Veloft One can't be reached right now" };
+  }
+}

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { AuthShell } from "@/components/shared/auth-shell";
-import { formatINR } from "@/lib/money";
+import { bpsToPercent, formatINR } from "@/lib/money";
 import { referralOpen } from "@/server/services/referral";
 import { getSettings } from "@/server/services/settings";
 import { SignupForm } from "../signup/signup-form";
@@ -27,7 +27,7 @@ export default async function ReferSignupPage() {
     <AuthShell brand="Dukaan Partner">
       <h1 className="text-2xl font-bold">Refer shops and earn</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        Earn {formatINR(r.standardReward)} when a shop you refer buys the Standard plan and {formatINR(r.proReward)} for Pro. You earn again when they renew.
+        Earn {formatINR(r.standardReward)} when a shop you refer buys the Standard plan and {formatINR(r.proReward)} for Pro. You earn again when they renew, and {bpsToPercent(r.customBps)} of what we receive for custom plans.
       </p>
       <p className="mt-3 rounded-lg bg-muted p-3 text-sm">
         Own a shop on Dukaan Partner?{" "}

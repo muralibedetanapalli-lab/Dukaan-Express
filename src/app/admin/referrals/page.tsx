@@ -9,11 +9,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmtAgo, fmtDate } from "@/lib/format";
 import { bpsToPercent, formatINR } from "@/lib/money";
 import { planLabel } from "@/lib/plans";
-import { REWARD_KIND } from "@/lib/referral";
-import { referralAdmin } from "@/server/services/referral";
+import { CHANNEL_STATUS, REWARD_KIND } from "@/lib/referral";
+import { channelAdmin } from "@/server/services/channel";
+import { referralAdmin, takenBack } from "@/server/services/referral";
 import { getSettings } from "@/server/services/settings";
 import { CopyValue } from "../finance/finance-actions";
-import { PayReferrer, ReferralSettings } from "./referral-actions";
+import { ChannelAgreementButton } from "./channel-actions";
+import { ApproveCustom, PayReferrer, ReferralSettings, SyncDeals } from "./referral-actions";
 
 export const metadata = { title: "Refer & Earn" };
 export const dynamic = "force-dynamic";
@@ -32,9 +34,10 @@ function Flags({ items }: { items: string[] }) {
 }
 
 export default async function AdminReferralsPage() {
-  const [d, settings] = await Promise.all([referralAdmin(), getSettings(true)]);
+  const [d, settings, channel] = await Promise.all([referralAdmin(), getSettings(true), channelAdmin()]);
   const r = settings.referral;
   const now = new Date();
+  const applied = channel.filter((c) => c.status === "SUBMITTED").length;
   const ready = d.pending.filter((x) => x.eligibleAt <= now).length;
   const owed = d.toPay.reduce((s, p) => s + p.gross - p.recovered, 0);
 
@@ -49,17 +52,19 @@ export default async function AdminReferralsPage() {
       </div>
 
       <Tabs defaultValue="approve">
-        <div className="max-w-full overflow-x-auto">
+        <div className="max-w-full overflow-x-auto overflow-y-hidden">
           <TabsList>
             <TabsTrigger value="approve">Approve ({d.pending.length})</TabsTrigger>
             <TabsTrigger value="pay">Pay ({d.toPay.length})</TabsTrigger>
+            <TabsTrigger value="channel">Channel Partners{applied ? ` (${applied})` : ""}</TabsTrigger>
             <TabsTrigger value="people">Referrers</TabsTrigger>
             <TabsTrigger value="history">Payouts</TabsTrigger>
             <TabsTrigger value="settings">Settings</TabsTrigger>
           </TabsList>
         </div>
 
-        <TabsContent value="approve" className="mt-4">
+        <TabsContent value="approve" className="mt-4 space-y-3">
+          <SyncDeals />
           <Card className="gap-0 overflow-hidden p-0">
             <Table>
               <TableHeader>
@@ -87,10 +92,15 @@ export default async function AdminReferralsPage() {
                       </Link>
                     </TableCell>
                     <TableCell className="text-sm">
-                      {planLabel(x.plan)} · {REWARD_KIND[x.kind]}
+                      {x.kind === "CUSTOM" ? REWARD_KIND.CUSTOM : `${planLabel(x.plan)} · ${REWARD_KIND[x.kind]}`}
                       <span className="block text-xs text-muted-foreground">
-                        {formatINR(x.planPurchase.baseAmount)} + GST on {fmtDate(x.planPurchase.paidAt)}
+                        {x.kind === "CUSTOM" ? `${formatINR(x.baseAmount)} before GST on ${fmtDate(x.paidOn)}` : `${formatINR(x.planPurchase?.baseAmount)} + GST on ${fmtDate(x.planPurchase?.paidAt)}`}
                       </span>
+                      {x.kind === "CUSTOM" && (
+                        <span className="block max-w-56 text-xs whitespace-normal text-muted-foreground">
+                          {x.invoiceNumber} · {x.receiptNumber} · {x.description}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-sm whitespace-normal">
                       {x.partner.user.name} <span className="font-mono text-xs text-muted-foreground">{x.partner.code}</span>
@@ -100,7 +110,9 @@ export default async function AdminReferralsPage() {
                     <TableCell className="text-right font-semibold tabular-nums">{formatINR(x.amount)}</TableCell>
                     <TableCell>
                       <div className="flex flex-wrap items-center justify-end gap-2">
-                        {x.eligibleAt <= now ? (
+                        {x.eligibleAt <= now && x.kind === "CUSTOM" ? (
+                          <ApproveCustom id={x.id} shop={x.shop.name} base={x.baseAmount ?? 0} rateBps={x.rateBps ?? 0} description={x.description} />
+                        ) : x.eligibleAt <= now ? (
                           <ActionButton path={`/admin/referrals/rewards/${x.id}`} body={{ action: "approve" }} success="Approved">
                             Approve
                           </ActionButton>
@@ -165,6 +177,58 @@ export default async function AdminReferralsPage() {
               </Card>
             );
           })}
+        </TabsContent>
+
+        <TabsContent value="channel" className="mt-4 space-y-3">
+          {channel.length === 0 && <EmptyState icon={Users} title="No applications yet" description={`Referrers can apply once they have ${r.channelMinShops} paid shops.`} />}
+          {channel.map((c) => (
+            <Card key={c.id} className="gap-3 p-4 text-sm">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="text-base font-semibold">
+                    {c.partner.user.name} <span className="font-mono text-xs text-muted-foreground">{c.partner.code}</span>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {c.partner.user.phone} · {c.partner.user.email} · applied {fmtDate(c.createdAt)}
+                  </p>
+                </div>
+                <div className="flex gap-1">
+                  {c.partner.status === "SUSPENDED" && <Pill tone="danger">Suspended</Pill>}
+                  <Pill tone={CHANNEL_STATUS[c.status].tone}>{CHANNEL_STATUS[c.status].label}</Pill>
+                </div>
+              </div>
+              <dl className="grid gap-2 sm:grid-cols-2">
+                <Info label="Wants to cover" value={c.territory} />
+                <Info label="Paid shops" value={`${c.paidNow} now, ${c.outletCount} when they applied (${c.partner._count.shops} referred in all)`} />
+                {c.cities.length > 0 && <Info label="Their shops are in" value={c.cities.map(([city, n]) => `${city} (${n})`).join(", ")} />}
+                <Info label="Business" value={[c.businessName, c.gstin, c.address].filter(Boolean).join(" · ")} />
+              </dl>
+              <Info label="Team and experience" value={c.experience} />
+              {c.reason && <Info label="Reason" value={c.reason} />}
+              {c.acceptedAt && <Info label="Signed" value={`${c.acceptedName} on ${fmtDate(c.acceptedAt)} · ${c.agreementNumber}`} />}
+              <div className="flex flex-wrap gap-2">
+                {(c.status === "SUBMITTED" || c.status === "AGREEMENT_SENT") && <ChannelAgreementButton id={c.id} name={c.partner.user.name ?? "Referrer"} initial={c.draft} sent={c.status === "AGREEMENT_SENT"} />}
+                {c.acceptedAt && (
+                  <a href={`/api/v1/referral/channel/${c.id}/pdf`} target="_blank" className="self-center text-sm font-semibold text-primary hover:underline">
+                    Signed agreement (PDF)
+                  </a>
+                )}
+                {(c.status === "SUBMITTED" || c.status === "AGREEMENT_SENT" || c.status === "ACTIVE") && (
+                  <ActionButton
+                    path={`/admin/referrals/channel/${c.id}`}
+                    body={{ action: "close" }}
+                    requireReason
+                    destructive
+                    variant="outline"
+                    confirm={c.status === "ACTIVE" ? { title: "End this appointment?", description: "Their referral rewards continue. They see your reason.", label: "End" } : { title: "Decline this application?", description: "They see your reason and can apply again later.", label: "Decline" }}
+                    success={c.status === "ACTIVE" ? "Ended" : "Declined"}
+                  >
+                    {c.status === "ACTIVE" ? "End appointment" : "Decline"}
+                  </ActionButton>
+                )}
+              </div>
+            </Card>
+          ))}
         </TabsContent>
 
         <TabsContent value="people" className="mt-4">
@@ -258,7 +322,7 @@ export default async function AdminReferralsPage() {
                     {x.shop.name} · {formatINR(x.amount)}
                   </span>
                   {x.reversedAt ? (
-                    <Pill tone="danger">Taken back</Pill>
+                    <Pill tone="danger">{formatINR(takenBack(x))} taken back</Pill>
                   ) : (
                     <ActionButton
                       path={`/admin/referrals/rewards/${x.id}`}
@@ -293,6 +357,15 @@ function Detail({ label, value }: { label: string; value: string }) {
       <dd>
         <CopyValue value={value} className="break-all" />
       </dd>
+    </div>
+  );
+}
+
+function Info({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="break-words whitespace-pre-line">{value || "—"}</p>
     </div>
   );
 }

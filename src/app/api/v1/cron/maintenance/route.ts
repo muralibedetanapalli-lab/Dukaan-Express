@@ -7,7 +7,7 @@ import { safeEqual } from "@/server/auth/password";
 import { expireUnpaidOrders, reconcileRefunds } from "@/server/services/payment";
 import { expireUnpaidBulkOrders } from "@/server/services/bulk";
 import { expirePlans } from "@/server/services/subscription";
-import { addMissedRewards } from "@/server/services/referral";
+import { addMissedRewards, syncCustomDeals } from "@/server/services/referral";
 import { transitionOrder, SYSTEM } from "@/server/services/order";
 import { getSettings } from "@/server/services/settings";
 import { sweepWaitingDeliveries } from "@/server/services/delivery";
@@ -42,6 +42,7 @@ export async function GET(req: NextRequest) {
     });
 
     await addMissedRewards().catch((e) => console.warn("[cron] referral rewards failed", e));
+    await syncCustomDeals().catch((e) => console.warn("[cron] custom deal rewards failed", e));
 
     const acceptCutoff = new Date(Date.now() - settings.order.shopAcceptTimeoutMinutes * 60_000);
     const ignored = await db.order.findMany({ where: { status: "SHOP_PENDING", updatedAt: { lt: acceptCutoff } }, select: { id: true } });

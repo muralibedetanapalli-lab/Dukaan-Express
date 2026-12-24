@@ -41,7 +41,8 @@ import {
 export type AgreementTerms = {
   version: 1 | 2;
   /** v2: billing-only or online agreement, its period and the key terms shown at the top. */
-  kind?: "ONLINE" | "BILLING";
+  /** CHANNEL: a Regional Channel Partner agreement (see channel.ts); `shop` then holds the partner's own details. */
+  kind?: "ONLINE" | "BILLING" | "CHANNEL";
   period?: { term: string; start: string; end: string };
   keyTerms?: [string, string][];
   number: string;
@@ -277,8 +278,9 @@ type Signed = {
 } | null;
 
 export async function agreementPdf(terms: AgreementTerms, signed: Signed, opts: { draft?: boolean } = {}) {
+  const channel = terms.kind === "CHANNEL";
   const pdf = await PDFDocument.create();
-  pdf.setTitle(`${terms.platform.brand} ${terms.kind === "BILLING" ? "billing software" : "seller"} agreement ${terms.number}`);
+  pdf.setTitle(`${terms.platform.brand} ${terms.kind === "BILLING" ? "billing software" : channel ? "channel partner" : "seller"} agreement ${terms.number}`);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595;
@@ -374,7 +376,7 @@ export async function agreementPdf(terms: AgreementTerms, signed: Signed, opts: 
   if (opts.draft) {
     page.drawText("DRAFT - PREVIEW, NOT SENT", { x: M, y: y + 2, size: 9, font: bold, color: rgb(0.75, 0.35, 0) });
   }
-  para(terms.kind === "BILLING" ? "Billing Software Agreement" : "Seller Agreement", { f: bold, size: 20, gap: 2 });
+  para(terms.kind === "BILLING" ? "Billing Software Agreement" : channel ? "Regional Channel Partner Agreement" : "Seller Agreement", { f: bold, size: 20, gap: 2 });
   para(`Issued on ${fmtDay(terms.issuedOn)}`, { color: grey, gap: 14 });
 
   para("Platform", { f: bold, size: 12 });
@@ -382,11 +384,11 @@ export async function agreementPdf(terms: AgreementTerms, signed: Signed, opts: 
   if (terms.platform.address) row("Address", terms.platform.address);
   if (terms.platform.gstin) row("GSTIN", terms.platform.gstin);
   y -= 8;
-  para(terms.kind === "BILLING" ? "Shop" : "Seller", { f: bold, size: 12 });
-  row("Shop", terms.shop.name);
+  para(terms.kind === "BILLING" ? "Shop" : channel ? "Channel Partner" : "Seller", { f: bold, size: 12 });
+  row(channel ? "Name" : "Shop", terms.shop.name);
   row("Address", terms.shop.address);
   if (terms.shop.gstin) row("GSTIN", terms.shop.gstin);
-  row("Authorised person", `${terms.owner.name} (shop owner)`);
+  row("Authorised person", channel ? terms.owner.name : `${terms.owner.name} (shop owner)`);
   row("Email", terms.owner.email);
   if (terms.owner.phone) row("Mobile", terms.owner.phone);
   if (terms.dealer) row("Onboarded by", terms.dealer);
@@ -434,7 +436,7 @@ export async function agreementPdf(terms: AgreementTerms, signed: Signed, opts: 
     });
   } else {
     para("Not signed yet", { f: bold, size: 12, indent: 12, gap: 0 });
-    para("Open the link in the email to read and sign this agreement. It is confirmed with a one-time code sent to your email.", {
+    para(`${channel ? "Open Refer & Earn in Dukaan Partner" : "Open the link in the email"} to read and sign this agreement. It is confirmed with a one-time code sent to your email.`, {
       indent: 12,
       color: grey,
       size: 9,

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -113,20 +113,107 @@ function Row({ label, value }: { label: string; value: string }) {
   );
 }
 
-type Settings = { enabled: boolean; standardReward: number; proReward: number; holdDays: number; tdsBps: number | null };
+/** Approve a custom-deal reward, leaving out costs that were only passed on. */
+export function ApproveCustom({ id, shop, base, rateBps, description }: { id: string; shop: string; base: number; rateBps: number; description: string | null }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [cost, setCost] = useState("");
+  const [busy, setBusy] = useState(false);
+  const excluded = Math.round((Number(cost) || 0) * 100);
+  const amount = Math.round((Math.max(0, base - excluded) * rateBps) / 10_000);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api(`/admin/referrals/rewards/${id}`, { body: { action: "approve", excludedAmount: excluded } });
+      toast.success("Approved");
+      setOpen(false);
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>
+        Review
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{shop}: custom deal</DialogTitle>
+            <DialogDescription>{description}</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={save} className="grid gap-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="c-cost">Costs passed on to others, before GST (₹)</Label>
+              <Input id="c-cost" value={cost} onChange={(e) => setCost(decimal(e.target.value))} inputMode="decimal" placeholder="0" />
+              <p className="text-xs text-muted-foreground">For example hardware or SMS charges included in this payment. They earn no commission.</p>
+            </div>
+            <dl className="grid gap-1 rounded-xl bg-muted p-3 text-sm">
+              <Row label="Received, before GST" value={formatINR(base)} />
+              {excluded > 0 && <Row label="Left out" value={`− ${formatINR(excluded)}`} />}
+              <div className="flex justify-between border-t pt-1 text-base font-bold">
+                <dt>Reward ({rateBps / 100}%)</dt>
+                <dd className="tabular-nums">{formatINR(amount)}</dd>
+              </div>
+            </dl>
+            <Button type="submit" disabled={busy || amount <= 0}>
+              {busy && <Loader2 className="animate-spin" />} Approve {formatINR(amount)}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+export function SyncDeals() {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true);
+    try {
+      const r = await api<{ added: number; changed: number; error: string | null }>("/admin/referrals/sync", { method: "POST" });
+      if (r.error) toast.error(r.error);
+      else toast.success(r.added || r.changed ? `${r.added} new, ${r.changed} changed` : "Nothing new");
+      router.refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+      <span>Payments on custom deals come from Veloft One every 30 minutes.</span>
+      <Button size="sm" variant="outline" onClick={run} disabled={busy}>
+        {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Check now
+      </Button>
+    </div>
+  );
+}
+
+type Settings = { enabled: boolean; standardReward: number; proReward: number; customBps: number; channelMinShops: number; holdDays: number; tdsBps: number | null };
 
 export function ReferralSettings({ initial }: { initial: Settings }) {
   const router = useRouter();
   const [enabled, setEnabled] = useState(initial.enabled);
   const [std, setStd] = useState(String(initial.standardReward / 100));
   const [pro, setPro] = useState(String(initial.proReward / 100));
+  const [custom, setCustom] = useState(String(initial.customBps / 100));
+  const [min, setMin] = useState(String(initial.channelMinShops));
   const [hold, setHold] = useState(String(initial.holdDays));
   const [tds, setTds] = useState(initial.tdsBps == null ? "" : String(initial.tdsBps / 100));
   const [busy, setBusy] = useState(false);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (std === "" || pro === "" || hold === "") return void toast.error("Fill in both rewards and the waiting days");
+    if ([std, pro, custom, min, hold].includes("")) return void toast.error("Fill in every box except TDS");
     if (enabled && !initial.enabled && !confirm("Open Refer & Earn? The signup page, the terms and the shop menu item become visible to everyone.")) return;
     setBusy(true);
     try {
@@ -134,7 +221,7 @@ export function ReferralSettings({ initial }: { initial: Settings }) {
         method: "PATCH",
         body: {
           group: "referral",
-          values: { enabled, standardReward: Math.round(Number(std) * 100), proReward: Math.round(Number(pro) * 100), holdDays: Number(hold), tdsBps: tds === "" ? null : Math.round(Number(tds) * 100) },
+          values: { enabled, standardReward: Math.round(Number(std) * 100), proReward: Math.round(Number(pro) * 100), customBps: Math.round(Number(custom) * 100), channelMinShops: Number(min), holdDays: Number(hold), tdsBps: tds === "" ? null : Math.round(Number(tds) * 100) },
         },
       });
       toast.success("Saved");
@@ -156,9 +243,11 @@ export function ReferralSettings({ initial }: { initial: Settings }) {
           </span>
           <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Programme open" />
         </label>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
           <Num id="s-std" label="Standard plan (₹)" value={std} set={setStd} />
           <Num id="s-pro" label="Pro plan (₹)" value={pro} set={setPro} />
+          <Num id="s-custom" label="Custom deals (% of money received)" value={custom} set={setCustom} />
+          <Num id="s-min" label="Paid shops to apply for Channel Partner" value={min} set={(v) => setMin(v.replace(/\D/g, ""))} />
           <Num id="s-hold" label="Approve after (days)" value={hold} set={(v) => setHold(v.replace(/\D/g, ""))} />
           <Num id="s-tds" label="TDS (%)" value={tds} set={setTds} placeholder="Not set" />
         </div>

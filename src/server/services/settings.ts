@@ -126,6 +126,10 @@ export const settingsSchema = z.object({
       enabled: z.boolean().default(false),
       standardReward: z.number().int().min(0).max(10_000_000).default(800_00), // paise per paid Standard plan
       proReward: z.number().int().min(0).max(10_000_000).default(1400_00),
+      /** Custom deals: share of the money collected, before GST. */
+      customBps: z.number().int().min(0).max(5000).default(1000),
+      /** Paid shops needed to apply for Regional Channel Partner. */
+      channelMinShops: z.number().int().min(1).max(1000).default(21),
       /** Days after payment before a reward can be approved (time for a refund). */
       holdDays: z.number().int().min(0).max(90).default(7),
       /** TDS on rewards. Empty until the admin enters the rate from their CA; nothing can be paid before that. */
