@@ -122,7 +122,7 @@ export function CancelPayoutButton({ id, endpoint = `/shop/payouts/${id}/cancel`
 
 const EMPTY = { accountHolderName: "", accountNumber: "", confirmAccountNumber: "", ifsc: "", bankName: "", upiId: "" };
 
-export function BankAccountCard({ bank, locked, endpoint = "/shop/bank-account" }: { bank: BankViewDto | null; locked: boolean; endpoint?: string }) {
+export function BankAccountCard({ bank, locked, endpoint = "/shop/bank-account", referrer = false }: { bank: BankViewDto | null; locked: boolean; endpoint?: string; referrer?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [v, setV] = useState(EMPTY);
@@ -194,7 +194,7 @@ export function BankAccountCard({ bank, locked, endpoint = "/shop/bank-account" 
           )}
         </dl>
       ) : (
-        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">Add your bank account to request payouts.</p>
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">{referrer ? "Add your bank account so we can pay you." : "Add your bank account to request payouts."}</p>
       )}
       {locked && bank && <p className="text-xs text-muted-foreground">Bank details are locked while a payout is in progress.</p>}
 
@@ -202,7 +202,7 @@ export function BankAccountCard({ bank, locked, endpoint = "/shop/bank-account" 
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{bank ? "Change bank account" : "Add bank account"}</DialogTitle>
-            <DialogDescription>Use an account in the shop owner&apos;s or business name. The account number is stored encrypted.</DialogDescription>
+            <DialogDescription>{referrer ? "Use an account in your own or your business name, matching your PAN." : "Use an account in the shop owner's or business name."} The account number is stored encrypted.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-1.5">

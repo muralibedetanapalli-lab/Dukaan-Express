@@ -10,6 +10,7 @@ import { assertVerifiedEmail, normaliseEmail } from "./auth";
 import { audit } from "./audit";
 import { notifyAdmins } from "./notification";
 import { sendWelcome } from "./welcome";
+import { partnerForCode, notifyReferred } from "./referral";
 
 /**
  * Shop owners sign up themselves from the Dukaan Partner app (email verified first, like riders).
@@ -23,6 +24,8 @@ export const zPartnerSignup = z.object({
   email: z.email().max(120),
   password: z.string().min(8).max(100),
   verificationToken: z.string().min(10).max(2000),
+  /** Refer & Earn code of the person who referred the shop. */
+  referralCode: z.string().trim().max(20).nullable().optional(),
   shop: z.object({
     name: z.string().trim().min(2, "Enter your shop's name").max(80),
     address: z.string().trim().min(5, "Enter the shop's address").max(200),
@@ -50,6 +53,8 @@ export async function signupPartner(input: z.infer<typeof zPartnerSignup>, ip: s
   ]);
   if (byEmail) throw conflict("An account with this email already exists. Please log in.");
   if (byPhone) throw conflict("This mobile number is already registered. Please log in.");
+
+  const referrer = input.referralCode ? await partnerForCode(input.referralCode) : null;
 
   const slug = await uniqueSlug(input.shop.name);
   const { user, shop } = await db
@@ -85,6 +90,8 @@ export async function signupPartner(input: z.infer<typeof zPartnerSignup>, ip: s
           maxOutlets: 1,
           maxStaff: 1,
           selfSignup: true,
+          referredById: referrer?.id ?? null,
+          referredAt: referrer ? new Date() : null,
           // Printed on bills. Not on the map: billing-only shops aren't listed (the admin sets the pin if it goes online).
           address: { create: { line1: input.shop.address, city: input.shop.city, state: input.shop.state, pincode: input.shop.pincode, latitude: 0, longitude: 0 } },
         },
@@ -96,13 +103,14 @@ export async function signupPartner(input: z.infer<typeof zPartnerSignup>, ip: s
       throw e;
     });
 
-  await audit({ id: user.id, role: "SHOP_OWNER" }, "shop.self_signup", "Shop", shop.id, { ip, after: { shop: shop.name, city: input.shop.city, plan: "FREE" } });
+  await audit({ id: user.id, role: "SHOP_OWNER" }, "shop.self_signup", "Shop", shop.id, { ip, after: { shop: shop.name, city: input.shop.city, plan: "FREE", referredBy: referrer?.code } });
   await notifyAdmins({
     type: "SHOP",
     title: "New shop signed up",
     body: `${shop.name}, ${input.shop.city} (${input.name}, ${input.phone}) started on the Free plan.`,
     link: `/admin/shops/${shop.id}`,
   }).catch(() => undefined);
+  if (referrer) await notifyReferred(referrer.id, shop.name).catch(() => undefined);
   await sendWelcome(user.id, null).catch(() => undefined);
   // Add the organization (and its Free subscription) to Veloft One's CRM straight away.
   pushToErp("organization signed up");

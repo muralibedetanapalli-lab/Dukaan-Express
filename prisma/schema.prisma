@@ -19,6 +19,7 @@ enum UserRole {
   DEALER
   RIDER
   CASHIER // billing staff of one shop (counter billing only)
+  REFERRER // Refer & Earn: refers shops, nothing else (shop owners can join with their own login)
 }
 
 enum UserStatus {
@@ -175,14 +176,15 @@ model User {
   updatedAt       DateTime   @updatedAt
   deletedAt       DateTime?
 
-  customer      Customer?
-  shopOwner     ShopOwner?
-  dealer        Dealer?
-  rider         Rider?
-  shopStaff     ShopStaff?
-  notifications Notification[]
-  deviceTokens  DeviceToken[]
-  auditLogs     AuditLog[]
+  customer        Customer?
+  shopOwner       ShopOwner?
+  dealer          Dealer?
+  rider           Rider?
+  shopStaff       ShopStaff?
+  referralPartner ReferralPartner?
+  notifications   Notification[]
+  deviceTokens    DeviceToken[]
+  auditLogs       AuditLog[]
 
   @@index([role, status])
 }
@@ -253,65 +255,69 @@ model DeviceToken {
 // ───────────────────────────── Shops ─────────────────────────────
 
 model Shop {
-  id                  String         @id @default(cuid())
+  id                  String           @id @default(cuid())
   name                String
-  slug                String         @unique
+  slug                String           @unique
   description         String?
   ownerId             String?
-  owner               ShopOwner?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  owner               ShopOwner?       @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   categoryId          String?
-  category            Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  category            Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   contactPhone        String
   contactEmail        String?
   gstNumber           String?
   /// Bills without GST (Bill of Supply): for shops not registered for GST or on composition. No tax on online orders; receipts say so.
-  nonGst              Boolean        @default(false)
+  nonGst              Boolean          @default(false)
   logoUrl             String?
   coverUrl            String?
-  approvalStatus      ApprovalStatus @default(PENDING)
+  approvalStatus      ApprovalStatus   @default(PENDING)
   rejectionReason     String?
-  isActive            Boolean        @default(false)
-  acceptingOrders     Boolean        @default(true)
-  deliveryRadiusKm    Float          @default(5)
+  isActive            Boolean          @default(false)
+  acceptingOrders     Boolean          @default(true)
+  deliveryRadiusKm    Float            @default(5)
   commissionBps       Int? // null → platform default
-  avgPrepMinutes      Int            @default(10)
-  rating              Float          @default(0)
-  ratingCount         Int            @default(0)
-  deliveryMode        DeliveryMode   @default(RIDER)
+  avgPrepMinutes      Int              @default(10)
+  rating              Float            @default(0)
+  ratingCount         Int              @default(0)
+  deliveryMode        DeliveryMode     @default(RIDER)
   dealerId            String? // regional dealer who onboarded / manages this shop
-  dealer              Dealer?        @relation(fields: [dealerId], references: [id], onDelete: SetNull)
+  dealer              Dealer?          @relation(fields: [dealerId], references: [id], onDelete: SetNull)
   agreementAcceptedAt DateTime? // seller agreement signed (email OTP); the shop can't go live before
   /// Wholesale (B2B): this shop sells in bulk to other shops.
-  sellsBulk           Boolean        @default(false)
-  bulkMinOrder        Int            @default(0) // paise; minimum bulk order value
-  bulkDelivers        Boolean        @default(true) // seller delivers bulk orders
-  bulkDeliveryFee     Int            @default(0) // paise; flat fee for seller delivery
-  bulkPickup          Boolean        @default(true) // buyer may collect from the shop
-  bulkPayOnDelivery   Boolean        @default(true) // buyer may pay the seller on delivery / pickup
+  sellsBulk           Boolean          @default(false)
+  bulkMinOrder        Int              @default(0) // paise; minimum bulk order value
+  bulkDelivers        Boolean          @default(true) // seller delivers bulk orders
+  bulkDeliveryFee     Int              @default(0) // paise; flat fee for seller delivery
+  bulkPickup          Boolean          @default(true) // buyer may collect from the shop
+  bulkPayOnDelivery   Boolean          @default(true) // buyer may pay the seller on delivery / pickup
   /// What the shop uses Dukaan for: online orders, counter billing (POS) or both.
-  mode                ShopMode       @default(ONLINE)
-  billingStyle        BillingStyle   @default(PRODUCTS) // PRODUCTS: kirana product list · MENU: restaurant-style menu
-  billSeq             Int            @default(0) // last bill number issued
-  tokensEnabled       Boolean        @default(true) // print a daily token number on each bill
+  mode                ShopMode         @default(ONLINE)
+  billingStyle        BillingStyle     @default(PRODUCTS) // PRODUCTS: kirana product list · MENU: restaurant-style menu
+  billSeq             Int              @default(0) // last bill number issued
+  tokensEnabled       Boolean          @default(true) // print a daily token number on each bill
   receiptFooter       String?
   /// UPI ID shown as a QR at checkout so counter customers can pay the exact bill amount (e.g. shopname@okaxis).
   billUpiId           String?
   /// Billing-only shops with more than one branch: the first branch's name (rows with no branchId belong to it).
-  mainBranchName      String         @default("Main branch")
-  transferSeq         Int            @default(0) // last stock transfer number issued
+  mainBranchName      String           @default("Main branch")
+  transferSeq         Int              @default(0) // last stock transfer number issued
   /// Plan: FREE (self signup) gets billing + menu and one outlet; the admin unlocks paid modules per shop.
-  plan                ShopPlan       @default(PAID)
-  moduleInventory     Boolean        @default(true) // stock tracking (billing-only shops)
-  moduleAccounts      Boolean        @default(true) // profit & loss, expenses, reports
-  moduleTables        Boolean        @default(false) // restaurant tables and running table orders
-  moduleKitchen       Boolean        @default(false) // kitchen order tickets (KOT) and the kitchen screen
-  moduleWaiters       Boolean        @default(false) // waiter logins that take table orders
+  plan                ShopPlan         @default(PAID)
+  moduleInventory     Boolean          @default(true) // stock tracking (billing-only shops)
+  moduleAccounts      Boolean          @default(true) // profit & loss, expenses, reports
+  moduleTables        Boolean          @default(false) // restaurant tables and running table orders
+  moduleKitchen       Boolean          @default(false) // kitchen order tickets (KOT) and the kitchen screen
+  moduleWaiters       Boolean          @default(false) // waiter logins that take table orders
   maxOutlets          Int? // outlets (branches incl. the main one) allowed; null = no limit
   maxStaff            Int? // active staff logins allowed; null = no limit
   planValidUntil      DateTime? // STANDARD / PRO: the plan drops back to FREE after this
-  selfSignup          Boolean        @default(false) // created by the owner from the signup page
-  createdAt           DateTime       @default(now())
-  updatedAt           DateTime       @updatedAt
+  selfSignup          Boolean          @default(false) // created by the owner from the signup page
+  /// Refer & Earn: who referred this shop. Fixed at signup; only the admin can change it.
+  referredById        String?
+  referredBy          ReferralPartner? @relation(fields: [referredById], references: [id], onDelete: SetNull)
+  referredAt          DateTime?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
   deletedAt           DateTime?
 
   address         ShopAddress?
@@ -343,10 +349,12 @@ model Shop {
   bulkSales       BulkOrder[]          @relation("BulkSeller")
   branches        ShopBranch[]
   stockTransfers  StockTransfer[]
+  referralRewards ReferralReward[]
 
   @@index([approvalStatus, isActive])
   @@index([ownerId])
   @@index([dealerId])
+  @@index([referredById])
 }
 
 model ShopAddress {
@@ -1386,6 +1394,8 @@ model PlanPurchase {
   createdById      String?
   createdAt        DateTime           @default(now())
 
+  referralReward ReferralReward?
+
   @@index([shopId, createdAt])
 }
 
@@ -1863,4 +1873,113 @@ model Kot {
 
   @@unique([shopId, branchKey, businessDate, number])
   @@index([shopId, branchId, status])
+}
+
+// ───────────────────────────── Refer & Earn ─────────────────────────────
+
+enum ReferralPartnerStatus {
+  ACTIVE
+  SUSPENDED // code stops working; nothing is approved or paid until reactivated
+}
+
+/// Someone who refers shops: a REFERRER login, or a shop owner who joined with their own login.
+model ReferralPartner {
+  id                String                @id @default(cuid())
+  userId            String                @unique
+  user              User                  @relation(fields: [userId], references: [id])
+  code              String                @unique
+  status            ReferralPartnerStatus @default(ACTIVE)
+  suspendReason     String?
+  termsVersion      String
+  termsAcceptedAt   DateTime
+  /// PAN and bank account are AES-256-GCM encrypted; the hashes only find the same value on another account.
+  panEnc            String?
+  panHash           String?
+  panLast4          String?
+  accountHolderName String?
+  accountNumberEnc  String?
+  accountHash       String?
+  accountLast4      String?
+  ifsc              String?
+  bankName          String?
+  upiId             String?
+  bankUpdatedAt     DateTime?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  shops   Shop[]
+  rewards ReferralReward[]
+  payouts ReferralPayout[]
+
+  @@index([panHash])
+  @@index([accountHash])
+}
+
+enum ReferralRewardKind {
+  NEW // the shop's first paid plan
+  RENEWAL
+  UPGRADE // only the difference between the two plans' rewards
+}
+
+enum ReferralRewardStatus {
+  PENDING // waiting for the hold period and the admin
+  APPROVED // to be paid
+  REJECTED
+  PAID
+}
+
+/// One reward per paid plan purchase of a referred shop. The amount is fixed when the shop pays.
+model ReferralReward {
+  id             String               @id @default(cuid())
+  partnerId      String
+  partner        ReferralPartner      @relation(fields: [partnerId], references: [id])
+  shopId         String
+  shop           Shop                 @relation(fields: [shopId], references: [id])
+  planPurchaseId String               @unique
+  planPurchase   PlanPurchase         @relation(fields: [planPurchaseId], references: [id])
+  kind           ReferralRewardKind
+  plan           ShopPlan
+  amount         Int // paise, before TDS
+  status         ReferralRewardStatus @default(PENDING)
+  eligibleAt     DateTime // can be approved from here (refund window over)
+  decidedAt      DateTime?
+  decidedById    String?
+  reason         String? // why it was rejected or taken back
+  payoutId       String?
+  payout         ReferralPayout?      @relation("PaidIn", fields: [payoutId], references: [id])
+  /// Paid, then the shop was refunded: taken back from the next payout.
+  reversedAt     DateTime?
+  recoveredInId  String?
+  recoveredIn    ReferralPayout?      @relation("RecoveredIn", fields: [recoveredInId], references: [id])
+  createdAt      DateTime             @default(now())
+
+  @@index([partnerId, status])
+  @@index([shopId])
+  @@index([status, eligibleAt])
+}
+
+/// A bank transfer of approved rewards, recorded by the admin. net = gross - recovered - TDS.
+model ReferralPayout {
+  id              String          @id @default(cuid())
+  partnerId       String
+  partner         ReferralPartner @relation(fields: [partnerId], references: [id])
+  grossAmount     Int
+  recoveredAmount Int             @default(0)
+  tdsBps          Int
+  tdsAmount       Int
+  netAmount       Int
+  bankSnapshot    Json
+  panLast4        String
+  reference       String
+  payoutMethod    String
+  proofUrl        String?
+  notes           String?
+  paidAt          DateTime
+  createdById     String?
+  createdAt       DateTime        @default(now())
+
+  rewards   ReferralReward[] @relation("PaidIn")
+  recovered ReferralReward[] @relation("RecoveredIn")
+
+  @@index([partnerId, paidAt])
 }

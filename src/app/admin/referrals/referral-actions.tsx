@@ -1,0 +1,188 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { api, errorMessage } from "@/lib/api-client";
+import { formatINR } from "@/lib/money";
+
+const METHODS = ["IMPS", "NEFT", "RTGS", "UPI", "OTHER"] as const;
+const decimal = (s: string) => s.replace(/[^\d.]/g, "");
+
+/** Same rounding as the server: TDS in whole rupees. The server refuses the payout if the two disagree. */
+const split = (taxable: number, tdsBps: number) => {
+  const tds = Math.round(Math.round((taxable * tdsBps) / 10_000) / 100) * 100;
+  return { tds, net: taxable - tds };
+};
+
+export function PayReferrer({ id, name, gross, recovered, defaultTdsBps }: { id: string; name: string; gross: number; recovered: number; defaultTdsBps: number }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [tds, setTds] = useState(String(defaultTdsBps / 100));
+  const [ref, setRef] = useState("");
+  const [method, setMethod] = useState<(typeof METHODS)[number]>("IMPS");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const bps = Math.round((Number(tds) || 0) * 100);
+  const s = split(gross - recovered, bps);
+  const ok = tds !== "" && bps >= 0 && bps <= 3000 && ref.trim().length >= 3;
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api(`/admin/referrals/partners/${id}/pay`, { body: { netAmount: s.net, tdsBps: bps, reference: ref.trim(), payoutMethod: method, notes: notes.trim() || null } });
+      toast.success("Payout recorded");
+      setOpen(false);
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>
+        Record transfer
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Pay {name}</DialogTitle>
+            <DialogDescription>Transfer the amount from your bank first, then record it here.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={save} className="grid gap-3">
+            <dl className="grid gap-1 rounded-xl bg-muted p-3 text-sm">
+              <Row label="Approved rewards" value={formatINR(gross)} />
+              {recovered > 0 && <Row label="Taken back (refunded shops)" value={`− ${formatINR(recovered)}`} />}
+              <Row label={`TDS ${bps / 100}%`} value={`− ${formatINR(s.tds)}`} />
+              <div className="flex justify-between border-t pt-1 text-base font-bold">
+                <dt>Transfer</dt>
+                <dd className="tabular-nums">{formatINR(s.net)}</dd>
+              </div>
+            </dl>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor="r-tds">TDS %</Label>
+                <Input id="r-tds" value={tds} onChange={(e) => setTds(decimal(e.target.value))} inputMode="decimal" />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="r-method">Method</Label>
+                <select id="r-method" value={method} onChange={(e) => setMethod(e.target.value as (typeof METHODS)[number])} className="h-9 rounded-md border bg-background px-3 text-sm">
+                  {METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {m === "OTHER" ? "Other" : m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="r-utr">UTR / transaction reference</Label>
+              <Input id="r-utr" value={ref} onChange={(e) => setRef(e.target.value)} maxLength={80} autoComplete="off" />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="r-notes">Note (optional)</Label>
+              <Input id="r-notes" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={300} />
+            </div>
+            <Button type="submit" disabled={!ok || busy}>
+              {busy && <Loader2 className="animate-spin" />} I transferred {formatINR(s.net)}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="tabular-nums">{value}</dd>
+    </div>
+  );
+}
+
+type Settings = { enabled: boolean; standardReward: number; proReward: number; holdDays: number; tdsBps: number | null };
+
+export function ReferralSettings({ initial }: { initial: Settings }) {
+  const router = useRouter();
+  const [enabled, setEnabled] = useState(initial.enabled);
+  const [std, setStd] = useState(String(initial.standardReward / 100));
+  const [pro, setPro] = useState(String(initial.proReward / 100));
+  const [hold, setHold] = useState(String(initial.holdDays));
+  const [tds, setTds] = useState(initial.tdsBps == null ? "" : String(initial.tdsBps / 100));
+  const [busy, setBusy] = useState(false);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (std === "" || pro === "" || hold === "") return void toast.error("Fill in both rewards and the waiting days");
+    if (enabled && !initial.enabled && !confirm("Open Refer & Earn? The signup page, the terms and the shop menu item become visible to everyone.")) return;
+    setBusy(true);
+    try {
+      await api("/admin/settings", {
+        method: "PATCH",
+        body: {
+          group: "referral",
+          values: { enabled, standardReward: Math.round(Number(std) * 100), proReward: Math.round(Number(pro) * 100), holdDays: Number(hold), tdsBps: tds === "" ? null : Math.round(Number(tds) * 100) },
+        },
+      });
+      toast.success("Saved");
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card className="gap-4 p-5">
+      <form onSubmit={save} className="grid gap-4">
+        <label className="flex items-center justify-between gap-3">
+          <span>
+            <span className="block font-semibold">Programme open</span>
+            <span className="block text-sm text-muted-foreground">When closed, nobody can join and codes don&apos;t work. Shops already referred keep earning for their referrer.</span>
+          </span>
+          <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Programme open" />
+        </label>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Num id="s-std" label="Standard plan (₹)" value={std} set={setStd} />
+          <Num id="s-pro" label="Pro plan (₹)" value={pro} set={setPro} />
+          <Num id="s-hold" label="Approve after (days)" value={hold} set={(v) => setHold(v.replace(/\D/g, ""))} />
+          <Num id="s-tds" label="TDS (%)" value={tds} set={setTds} placeholder="Not set" />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          New rates count for payments made after you save. Ask your CA for the TDS rate; payouts can&apos;t be recorded until it&apos;s set (enter 0 if none applies).{" "}
+          <a href="/legal/referral-terms" target="_blank" className="font-medium text-primary hover:underline">
+            Read the terms referrers accept
+          </a>
+        </p>
+        <Button type="submit" disabled={busy} className="justify-self-start">
+          {busy && <Loader2 className="animate-spin" />} Save
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+function Num({ id, label, value, set, placeholder }: { id: string; label: string; value: string; set: (v: string) => void; placeholder?: string }) {
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={id} className="text-xs">
+        {label}
+      </Label>
+      <Input id={id} value={value} onChange={(e) => set(decimal(e.target.value))} inputMode="decimal" placeholder={placeholder} />
+    </div>
+  );
+}

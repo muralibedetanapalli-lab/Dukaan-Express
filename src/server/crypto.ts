@@ -1,5 +1,5 @@
 import "server-only";
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { env } from "@/server/env";
 
 /**
@@ -23,6 +23,9 @@ export function encryptField(plain: string) {
   const ct = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   return ["v1", iv.toString("base64url"), cipher.getAuthTag().toString("base64url"), ct.toString("base64url")].join(".");
 }
+
+/** Keyed hash of a sensitive value, to find the same value on another record without decrypting anything. */
+export const hashField = (plain: string) => createHmac("sha256", key()).update(`match:${plain}`).digest("base64url");
 
 export function decryptField(enc: string) {
   const [v, iv, tag, ct] = enc.split(".");

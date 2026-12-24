@@ -11,13 +11,14 @@ const RULES: { prefix: string; roles: Role[]; login: string }[] = [
   { prefix: "/shop", roles: ["SHOP_OWNER", "CASHIER"], login: "/login/staff" },
   { prefix: "/dealer", roles: ["DEALER"], login: "/login/staff" },
   { prefix: "/rider", roles: ["RIDER"], login: "/login/staff" },
+  { prefix: "/refer", roles: ["REFERRER", "SHOP_OWNER"], login: "/login/staff" },
   { prefix: "/checkout", roles: ["CUSTOMER"], login: "/login" },
   { prefix: "/orders", roles: ["CUSTOMER"], login: "/login" },
   { prefix: "/account", roles: ["CUSTOMER"], login: "/login" },
 ];
 
 /** Partner pages: on the customer site these move to the partner site (when one is set). */
-const PARTNER_AREA = ["/login/staff", "/partner-signup", "/rider-signup", "/agreement", "/shop", "/dealer", "/admin", "/rider"];
+const PARTNER_AREA = ["/login/staff", "/partner-signup", "/rider-signup", "/agreement", "/shop", "/dealer", "/admin", "/rider", "/refer", "/refer-signup"];
 const hostOf = (u: string | undefined) => {
   try {
     return u ? new URL(u).host.toLowerCase() : null;
@@ -55,7 +56,7 @@ export async function proxy(req: NextRequest) {
     return NextResponse.redirect(new URL(session ? HOME[session.role] : "/login/staff", process.env.PARTNER_URL));
   }
 
-  if (pathname === "/login" || pathname === "/login/staff" || pathname === "/signup" || pathname === "/rider-signup" || pathname === "/partner-signup") {
+  if (pathname === "/login" || pathname === "/login/staff" || pathname === "/signup" || pathname === "/rider-signup" || pathname === "/partner-signup" || pathname === "/refer-signup") {
     if (session) return NextResponse.redirect(new URL(HOME[session.role], req.url));
     return NextResponse.next();
   }

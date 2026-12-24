@@ -15,7 +15,7 @@ import { audit, SYSTEM_ACTOR } from "./audit";
  * Sent at most once per user. Email failures are logged, never thrown, so they can't break onboarding.
  */
 
-type Role = "SHOP_OWNER" | "SHOP_BILLING" | "DEALER" | "RIDER" | "CASHIER";
+type Role = "SHOP_OWNER" | "SHOP_BILLING" | "DEALER" | "RIDER" | "CASHIER" | "REFERRER";
 
 const COPY: Record<Role, { app: string; heading: (brand: string) => string; intro: string; next: string[] }> = {
   SHOP_OWNER: {
@@ -49,6 +49,12 @@ const COPY: Record<Role, { app: string; heading: (brand: string) => string; intr
     heading: (b) => `Welcome to ${b}, you're set up as a cashier`,
     intro: "You've been added as a cashier. Sign in to bill customers at the counter.",
     next: ["Sign in on the shop's phone or tablet", "Open Billing and start a new bill", "Ask the owner to connect the bill printer if bills don't print"],
+  },
+  REFERRER: {
+    app: "Dukaan Partner",
+    heading: () => "Welcome to Refer & Earn",
+    intro: "Your referral account is active. Share your code with shop owners and earn when they buy a yearly plan.",
+    next: ["Share your code, link or QR with shop owners", "Add your PAN and bank account to get paid", "Follow each shop and reward on your Refer & Earn screen"],
   },
   RIDER: {
     app: "Dukaan Rider",

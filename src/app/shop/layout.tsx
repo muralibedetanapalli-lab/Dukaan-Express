@@ -9,6 +9,7 @@ import { ShopChrome } from "./shop-chrome";
 import { AgreementPending } from "./agreement-pending";
 import { db } from "@/server/db";
 import { currentBranch } from "@/server/services/branches";
+import { partnerOf, referralOpen } from "@/server/services/referral";
 
 export const dynamic = "force-dynamic";
 
@@ -105,6 +106,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
         name: shop.plan === "PAID" ? undefined : planLabel(shop.plan),
       }}
       branch={await branchFor(shop)}
+      refer={(await referralOpen()) || !!(await partnerOf(user.id))}
     >
       {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={sent?.sentTo ?? null} /> : children}
     </ShopChrome>

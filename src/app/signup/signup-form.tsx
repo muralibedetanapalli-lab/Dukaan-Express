@@ -20,18 +20,20 @@ const PHONE_RE = /^[6-9]\d{9}$/;
  * "Create account" stays disabled until the email is verified and every field is valid.
  * With `riderAreas` it is the Dukaan Rider signup: the rider also picks the area they will work in.
  */
-export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id: string; city: string; state: string; shops: number }[]; partner?: boolean } = {}) {
+export function SignupForm({ riderAreas, partner = false, referrer = false, referralCode = null }: { riderAreas?: { id: string; city: string; state: string; shops: number }[]; partner?: boolean; /** Refer & Earn signup. */ referrer?: boolean; /** Partner signup: show the referral code box, filled from the link ("" = empty). null hides it. */ referralCode?: string | null } = {}) {
   const router = useRouter();
   const rider = !!riderAreas;
   // Dukaan Partner: a shop owner signing up their shop (free plan).
   const [shopName, setShopName] = useState("");
+  const [refCode, setRefCode] = useState(referralCode ?? "");
+  const [agreed, setAgreed] = useState(false);
   const [shopAddress, setShopAddress] = useState("");
   const [city, setCity] = useState("");
   const [pincode, setPincode] = useState("");
   const shopOk = !partner || (shopName.trim().length >= 2 && shopAddress.trim().length >= 5 && city.trim().length >= 2 && /^\d{6}$/.test(pincode));
   const [areaId, setAreaId] = useState("");
   const nextParam = useSearchParams().get("next");
-  const next = rider ? "/rider" : partner ? "/shop/plan?welcome=1" : safeNext(nextParam);
+  const next = rider ? "/rider" : referrer ? "/refer" : partner ? "/shop/plan?welcome=1" : safeNext(nextParam);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
@@ -54,7 +56,7 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
   const emailValid = EMAIL_RE.test(email.trim());
   const phoneValid = PHONE_RE.test(phone);
   const mismatch = confirm.length > 0 && confirm !== password;
-  const canCreate = verified && name.trim().length >= 2 && phoneValid && passwordOk(password) && password === confirm && (!rider || !!areaId) && shopOk && !busy;
+  const canCreate = verified && name.trim().length >= 2 && phoneValid && passwordOk(password) && password === confirm && (!rider || !!areaId) && (!referrer || agreed) && shopOk && !busy;
 
   async function sendCode() {
     setBusy("send");
@@ -107,9 +109,13 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
             password,
             verificationToken: token,
             shop: { name: shopName.trim(), address: shopAddress.trim(), city: city.trim(), pincode },
+            referralCode: refCode.trim() || null,
           },
         });
         toast.success("Your account is ready. Now choose your plan.");
+      } else if (referrer) {
+        await api("/referral/signup", { body: { name: name.trim(), phone, email: email.trim(), password, verificationToken: token, acceptTerms: agreed } });
+        toast.success("Welcome! Your referral code is ready.");
       } else if (rider) {
         await api("/rider-signup", { body: { name: name.trim(), phone, email: email.trim(), password, areaId, verificationToken: token } });
         toast.success("Account created! Now upload your documents.");
@@ -172,6 +178,14 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
               <Input id="pincode" inputMode="numeric" value={pincode} onChange={(e) => setPincode(e.target.value.replace(/\D/g, "").slice(0, 6))} className="h-11" />
             </div>
           </div>
+        </div>
+      )}
+
+      {partner && referralCode !== null && (
+        <div className="grid gap-2">
+          <Label htmlFor="refcode">Referral code (optional)</Label>
+          <Input id="refcode" value={refCode} onChange={(e) => setRefCode(e.target.value.toUpperCase())} maxLength={20} className="h-11 font-mono" autoComplete="off" placeholder="e.g. DX7K2M9P" />
+          <p className="text-xs text-muted-foreground">If someone told you about Dukaan Partner, enter their code.</p>
         </div>
       )}
 
@@ -271,6 +285,19 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
         {mismatch && <p className="text-xs text-destructive">Passwords don&apos;t match</p>}
       </div>
 
+      {referrer && (
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} className="mt-0.5 size-4 accent-primary" />
+          <span>
+            I accept the{" "}
+            <Link href="/legal/referral-terms" target="_blank" className="font-medium text-primary hover:underline">
+              Refer &amp; Earn terms
+            </Link>
+            .
+          </span>
+        </label>
+      )}
+
       <Button type="submit" size="lg" disabled={!canCreate}>
         {busy === "create" && <Loader2 className="animate-spin" />} Create account
       </Button>
@@ -289,7 +316,7 @@ export function SignupForm({ riderAreas, partner = false }: { riderAreas?: { id:
       </p>
       <p className="text-center text-sm text-muted-foreground">
         Already have an account?{" "}
-        <Link href={rider ? "/login/staff?next=/rider" : partner ? "/login/staff" : next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`} className="font-semibold text-primary hover:underline">
+        <Link href={rider ? "/login/staff?next=/rider" : partner || referrer ? "/login/staff" : next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`} className="font-semibold text-primary hover:underline">
           Log in
         </Link>
       </p>

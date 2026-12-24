@@ -1,0 +1,451 @@
+import "server-only";
+import { randomInt } from "node:crypto";
+import { z } from "zod";
+import { db } from "@/server/db";
+import type { Prisma, ReferralRewardKind } from "@/generated/prisma/client";
+import { hashPassword, passwordPolicy } from "@/server/auth/password";
+import type { SessionUser } from "@/server/auth/session";
+import { decryptField, encryptField, hashField } from "@/server/crypto";
+import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
+import { zPhone } from "@/server/http";
+import { applyBps, formatINR } from "@/lib/money";
+import { planRank, type ShopPlanName } from "@/lib/plans";
+import { REFERRAL_TERMS_VERSION } from "@/lib/referral";
+import { assertVerifiedEmail, normaliseEmail } from "./auth";
+import { audit } from "./audit";
+import { notifyAdmins, notifyUsers } from "./notification";
+import { PAYOUT_METHODS, zBankInput, type BankInput, type BankView } from "./payout";
+import { getSettings } from "./settings";
+import { sendWelcome } from "./welcome";
+
+/**
+ * Refer & Earn.
+ * - Anyone can join: a new REFERRER login, or a shop owner with their own login. Each gets a code.
+ * - A shop that signs up with the code is tied to that referrer. Only the admin can change it.
+ * - Each time a referred shop pays for a yearly plan online, one reward is created (amount fixed then): the first plan,
+ *   every renewal, and for an upgrade the difference between the two plans.
+ * - The admin approves a reward once the refund window is over, then transfers the money and records the UTR and TDS.
+ * - If a shop is refunded after its reward was paid, the reward is taken back from the referrer's next payout.
+ * Closing the programme stops new joins and codes; shops already referred keep earning for their referrer.
+ * Rewards come only from shops referred directly; bringing in other referrers earns nothing.
+ */
+
+const actorOf = (u: SessionUser) => ({ id: u.id, role: u.role });
+
+// ───────────────────────────── Codes and joining ─────────────────────────────
+
+const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
+const newCode = () => `DX${Array.from({ length: 6 }, () => LETTERS[randomInt(LETTERS.length)]).join("")}`;
+export const cleanCode = (c: string) => c.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+export async function referralOpen() {
+  return (await getSettings()).referral.enabled;
+}
+async function requireOpen() {
+  if (!(await referralOpen())) throw forbidden("Refer & Earn isn't open yet");
+}
+
+/** The active referrer behind a code. While the programme is closed codes are ignored (null). */
+export async function partnerForCode(raw: string) {
+  if (!(await referralOpen())) return null;
+  const p = await db.referralPartner.findUnique({ where: { code: cleanCode(raw) }, include: { user: { select: { name: true, status: true, deletedAt: true } } } });
+  if (!p || p.status !== "ACTIVE" || p.user.status !== "ACTIVE" || p.user.deletedAt) throw badRequest("This referral code isn't valid. Check it, or leave it empty.");
+  return p;
+}
+
+const uniqueClash = (e: unknown) => !!e && typeof e === "object" && "code" in e && e.code === "P2002";
+
+/** Create the referrer record with a fresh code. */
+async function createPartner(tx: Prisma.TransactionClient, userId: string) {
+  for (;;) {
+    const code = newCode();
+    if (await tx.referralPartner.findUnique({ where: { code }, select: { id: true } })) continue;
+    return tx.referralPartner.create({ data: { userId, code, termsVersion: REFERRAL_TERMS_VERSION, termsAcceptedAt: new Date() } });
+  }
+}
+
+export const zReferrerSignup = z.object({
+  name: z.string().trim().min(2, "Enter your name").max(80),
+  phone: zPhone,
+  email: z.email().max(120),
+  password: z.string().min(8).max(100),
+  verificationToken: z.string().min(10).max(2000),
+  acceptTerms: z.literal(true, { error: "Accept the Refer & Earn terms to join" }),
+});
+
+export async function signupReferrer(input: z.infer<typeof zReferrerSignup>, ip: string) {
+  await requireOpen();
+  const email = normaliseEmail(input.email);
+  await assertVerifiedEmail(email, input.verificationToken);
+  if (!passwordPolicy.test(input.password)) throw badRequest(passwordPolicy.message);
+  if (await db.user.findFirst({ where: { OR: [{ email }, { phone: input.phone }] }, select: { id: true } })) {
+    throw conflict("This email or mobile number already has an account. Shop owners can join from Refer & Earn in the shop menu.");
+  }
+  const passwordHash = await hashPassword(input.password);
+  const user = await db
+    .$transaction(async (tx) => {
+      const u = await tx.user.create({
+        data: { role: "REFERRER", name: input.name, email, phone: input.phone, passwordHash, emailVerifiedAt: new Date(), lastLoginAt: new Date() },
+      });
+      await createPartner(tx, u.id);
+      return u;
+    })
+    .catch((e: unknown) => {
+      if (uniqueClash(e)) throw conflict("This email or mobile number is already registered");
+      throw e;
+    });
+  await audit({ id: user.id, role: "REFERRER" }, "referral.join", "User", user.id, { ip, after: { termsVersion: REFERRAL_TERMS_VERSION } });
+  await sendWelcome(user.id, null).catch(() => undefined);
+  return user;
+}
+
+/** A shop owner joins with the login they already have. */
+export async function joinReferrals(user: SessionUser) {
+  await requireOpen();
+  if (user.role !== "SHOP_OWNER") throw forbidden("Only shop owners can join with this login");
+  if (await db.referralPartner.findUnique({ where: { userId: user.id }, select: { id: true } })) throw conflict("You've already joined");
+  const p = await db.$transaction((tx) => createPartner(tx, user.id)).catch((e: unknown) => {
+    if (uniqueClash(e)) throw conflict("You've already joined");
+    throw e;
+  });
+  await audit(actorOf(user), "referral.join", "User", user.id, { after: { termsVersion: REFERRAL_TERMS_VERSION } });
+  return { code: p.code };
+}
+
+export const partnerOf = (userId: string) => db.referralPartner.findUnique({ where: { userId } });
+async function requirePartner(user: SessionUser) {
+  const p = await partnerOf(user.id);
+  if (!p) throw forbidden("Join Refer & Earn first");
+  return p;
+}
+
+export async function notifyReferred(partnerId: string, shopName: string) {
+  const p = await db.referralPartner.findUniqueOrThrow({ where: { id: partnerId }, select: { userId: true } });
+  await notifyUsers([p.userId], { type: "PAYOUT", title: "A shop joined with your code", body: `${shopName} signed up. You earn when they buy a yearly plan.`, link: "/refer" });
+}
+
+// ───────────────────────────── PAN and bank account ─────────────────────────────
+
+export const zPan = z.object({
+  pan: z
+    .string()
+    .transform((v) => v.toUpperCase().replace(/\s/g, ""))
+    .pipe(z.string().regex(/^[A-Z]{5}\d{4}[A-Z]$/, "Enter a valid 10-character PAN, e.g. ABCDE1234F")),
+});
+
+export async function savePan(user: SessionUser, pan: string) {
+  const p = await requirePartner(user);
+  await db.referralPartner.update({ where: { id: p.id }, data: { panEnc: encryptField(pan), panHash: hashField(pan), panLast4: pan.slice(-4) } });
+  await audit(actorOf(user), p.panEnc ? "referral.pan_update" : "referral.pan_add", "ReferralPartner", p.id, { before: { panLast4: p.panLast4 }, after: { panLast4: pan.slice(-4) } });
+  return { panLast4: pan.slice(-4) };
+}
+
+type BankFields = Pick<Prisma.ReferralPartnerGetPayload<object>, "accountHolderName" | "accountLast4" | "ifsc" | "bankName" | "upiId" | "bankUpdatedAt">;
+export const referralBank = (p: BankFields): BankView | null =>
+  p.accountLast4 && p.ifsc && p.accountHolderName
+    ? { accountHolderName: p.accountHolderName, accountNumberMasked: `•••• ${p.accountLast4}`, accountLast4: p.accountLast4, ifsc: p.ifsc, bankName: p.bankName, upiId: p.upiId, updatedAt: p.bankUpdatedAt ?? new Date() }
+    : null;
+
+export { zBankInput };
+export async function saveReferralBank(user: SessionUser, input: BankInput) {
+  const p = await requirePartner(user);
+  const saved = await db.referralPartner.update({
+    where: { id: p.id },
+    data: {
+      accountHolderName: input.accountHolderName,
+      accountNumberEnc: encryptField(input.accountNumber),
+      accountHash: hashField(input.accountNumber),
+      accountLast4: input.accountNumber.slice(-4),
+      ifsc: input.ifsc,
+      bankName: input.bankName || null,
+      upiId: input.upiId || null,
+      bankUpdatedAt: new Date(),
+    },
+  });
+  await audit(actorOf(user), p.accountLast4 ? "bank_account.update" : "bank_account.create", "ReferralPartner", p.id, {
+    before: p.accountLast4 ? { ifsc: p.ifsc, accountLast4: p.accountLast4 } : undefined,
+    after: { ifsc: saved.ifsc, accountLast4: saved.accountLast4 },
+  });
+  if (p.accountLast4) {
+    await notifyAdmins({ type: "PAYOUT", title: "Referrer bank details changed", body: `${user.name ?? "Referrer"}: now ${saved.ifsc} •••• ${saved.accountLast4}`, link: "/admin/referrals" }).catch(() => undefined);
+  }
+  return referralBank(saved);
+}
+
+// ───────────────────────────── Rewards ─────────────────────────────
+
+/** What a purchase earns, from the purchases before it. */
+export function rewardFor(
+  plan: ShopPlanName,
+  earlier: { plan: ShopPlanName; validUntil: Date | null }[],
+  paidAt: Date,
+  rates: { standardReward: number; proReward: number },
+): { kind: ReferralRewardKind; amount: number } {
+  const rate = (p: ShopPlanName) => (p === "PRO" ? rates.proReward : p === "STANDARD" ? rates.standardReward : 0);
+  // The plan the shop was still on when it paid.
+  const running = earlier.filter((e) => e.validUntil && e.validUntil > paidAt).sort((a, b) => planRank(b.plan) - planRank(a.plan))[0];
+  if (running && planRank(plan) > planRank(running.plan)) return { kind: "UPGRADE", amount: Math.max(0, rate(plan) - rate(running.plan)) };
+  return { kind: earlier.length ? "RENEWAL" : "NEW", amount: rate(plan) };
+}
+
+/** Create the reward for a paid plan purchase, once. Nothing happens for shops nobody referred. */
+export async function rewardForPurchase(purchaseId: string) {
+  const settings = (await getSettings()).referral;
+  const p = await db.planPurchase.findUnique({
+    where: { id: purchaseId },
+    include: { referralReward: { select: { id: true } }, shop: { select: { id: true, name: true, referredAt: true, owner: { select: { userId: true } }, referredBy: { select: { id: true, userId: true } } } } },
+  });
+  if (!p || p.status !== "PAID" || !p.paidAt || p.referralReward || !p.shop.referredBy) return null;
+  // Only payments made after the shop was tied to the referrer count, and never one's own shop.
+  if (p.shop.referredAt && p.paidAt < p.shop.referredAt) return null;
+  if (p.shop.owner?.userId === p.shop.referredBy.userId) return null;
+  const earlier = await db.planPurchase.findMany({ where: { shopId: p.shopId, status: "PAID", id: { not: p.id }, paidAt: { lte: p.paidAt } }, select: { plan: true, validUntil: true } });
+  const { kind, amount } = rewardFor(p.plan, earlier, p.paidAt, settings);
+  if (amount <= 0) return null;
+  const reward = await db.referralReward
+    .create({
+      data: {
+        partnerId: p.shop.referredBy.id,
+        shopId: p.shopId,
+        planPurchaseId: p.id,
+        kind,
+        plan: p.plan,
+        amount,
+        eligibleAt: new Date(p.paidAt.getTime() + settings.holdDays * 86400_000),
+      },
+    })
+    .catch((e: unknown) => {
+      if (uniqueClash(e)) return null; // created at the same moment by the webhook
+      throw e;
+    });
+  if (!reward) return null;
+  await notifyUsers([p.shop.referredBy.userId], {
+    type: "PAYOUT",
+    title: `You earned ${formatINR(amount)}`,
+    body: `${p.shop.name} ${kind === "RENEWAL" ? "renewed its plan" : kind === "UPGRADE" ? "upgraded its plan" : "bought a plan"}. We'll check it and approve it after ${settings.holdDays} days.`,
+    link: "/refer",
+  }).catch(() => undefined);
+  return reward;
+}
+
+/** Cron: rewards that couldn't be created when the shop paid (last 60 days). */
+export async function addMissedRewards(now = new Date()) {
+  const rows = await db.planPurchase.findMany({
+    where: { status: "PAID", paidAt: { gt: new Date(now.getTime() - 60 * 86400_000) }, referralReward: null, shop: { referredById: { not: null } } },
+    select: { id: true },
+    take: 200,
+  });
+  let added = 0;
+  for (const r of rows) if (await rewardForPurchase(r.id)) added++;
+  return added;
+}
+
+// ───────────────────────────── The referrer's screen ─────────────────────────────
+
+export async function referralOverview(userId: string) {
+  const p = await db.referralPartner.findUnique({ where: { userId } });
+  if (!p) return null;
+  const [shops, rewards, payouts, sums, toRecover] = await Promise.all([
+    db.shop.findMany({
+      where: { referredById: p.id, deletedAt: null },
+      orderBy: { referredAt: "desc" },
+      take: 200,
+      select: { id: true, name: true, plan: true, planValidUntil: true, referredAt: true, address: { select: { city: true } } },
+    }),
+    db.referralReward.findMany({ where: { partnerId: p.id }, orderBy: { createdAt: "desc" }, take: 100, include: { shop: { select: { name: true } } } }),
+    db.referralPayout.findMany({ where: { partnerId: p.id }, orderBy: { paidAt: "desc" }, take: 50 }),
+    db.referralReward.groupBy({ by: ["status"], where: { partnerId: p.id }, _sum: { amount: true } }),
+    db.referralReward.aggregate({ where: { partnerId: p.id, reversedAt: { not: null }, recoveredInId: null }, _sum: { amount: true } }),
+  ]);
+  const paid = await db.referralPayout.aggregate({ where: { partnerId: p.id }, _sum: { netAmount: true, tdsAmount: true } });
+  const sum = (s: string) => sums.find((x) => x.status === s)?._sum.amount ?? 0;
+  return {
+    partner: { id: p.id, code: p.code, status: p.status, suspendReason: p.suspendReason, panLast4: p.panLast4, bank: referralBank(p) },
+    totals: { pending: sum("PENDING"), approved: sum("APPROVED"), toRecover: toRecover._sum.amount ?? 0, paidNet: paid._sum.netAmount ?? 0, tds: paid._sum.tdsAmount ?? 0 },
+    shops,
+    rewards,
+    payouts,
+  };
+}
+
+// ───────────────────────────── Admin ─────────────────────────────
+
+/** Things worth a look before approving a referrer's rewards. */
+export async function referralFlags(partnerId: string) {
+  const p = await db.referralPartner.findUniqueOrThrow({ where: { id: partnerId }, include: { user: { select: { phone: true, email: true } } } });
+  const flags: string[] = [];
+  const [samePan, sameBank, shops] = await Promise.all([
+    p.panHash ? db.referralPartner.count({ where: { panHash: p.panHash, id: { not: p.id } } }) : 0,
+    p.accountHash ? db.referralPartner.count({ where: { accountHash: p.accountHash, id: { not: p.id } } }) : 0,
+    db.shop.findMany({
+      where: { referredById: p.id, deletedAt: null },
+      select: { name: true, contactPhone: true, contactEmail: true, gstNumber: true, bankAccount: { select: { accountNumberEnc: true } }, owner: { select: { userId: true } } },
+    }),
+  ]);
+  if (samePan) flags.push("Another referrer has the same PAN");
+  if (sameBank) flags.push("Another referrer has the same bank account");
+  const pan = p.panEnc ? decryptField(p.panEnc) : null;
+  const account = p.accountNumberEnc ? decryptField(p.accountNumberEnc) : null;
+  for (const s of shops) {
+    if (s.owner?.userId === p.userId) flags.push(`${s.name} is the referrer's own shop`);
+    if ((p.user.phone && s.contactPhone === p.user.phone) || (p.user.email && s.contactEmail?.toLowerCase() === p.user.email)) flags.push(`${s.name} has the referrer's phone or email`);
+    // Characters 3 to 12 of a GSTIN are the holder's PAN.
+    if (pan && s.gstNumber && s.gstNumber.toUpperCase().slice(2, 12) === pan) flags.push(`${s.name}'s GST number is on the referrer's PAN`);
+    if (account && s.bankAccount && decryptField(s.bankAccount.accountNumberEnc) === account) flags.push(`${s.name} uses the referrer's bank account`);
+  }
+  return flags;
+}
+
+export async function approveReward(actor: SessionUser, id: string) {
+  const r = await db.referralReward.findUnique({ where: { id }, include: { partner: { select: { status: true, userId: true } }, shop: { select: { name: true } } } });
+  if (!r) throw notFound("Reward");
+  if (r.status !== "PENDING") throw conflict("This reward is already decided");
+  if (r.partner.status !== "ACTIVE") throw conflict("This referrer is suspended");
+  if (r.eligibleAt > new Date()) throw conflict("The refund window for this payment isn't over yet");
+  const done = await db.referralReward.updateMany({ where: { id, status: "PENDING" }, data: { status: "APPROVED", decidedAt: new Date(), decidedById: actor.id } });
+  if (done.count !== 1) throw conflict("This reward is already decided");
+  await audit(actorOf(actor), "referral.approve", "ReferralReward", id, { after: { amount: r.amount, shop: r.shop.name } });
+  await notifyUsers([r.partner.userId], { type: "PAYOUT", title: "Reward approved", body: `${formatINR(r.amount)} for ${r.shop.name} is approved and will be sent to your bank account.`, link: "/refer" }).catch(() => undefined);
+  return { ok: true };
+}
+
+/** Refuse a reward that hasn't been paid. */
+export async function rejectReward(actor: SessionUser, id: string, reason: string) {
+  const r = await db.referralReward.findUnique({ where: { id }, include: { partner: { select: { userId: true } }, shop: { select: { name: true } } } });
+  if (!r) throw notFound("Reward");
+  const done = await db.referralReward.updateMany({ where: { id, status: { in: ["PENDING", "APPROVED"] }, payoutId: null }, data: { status: "REJECTED", decidedAt: new Date(), decidedById: actor.id, reason } });
+  if (done.count !== 1) throw conflict("This reward can't be rejected any more");
+  await audit(actorOf(actor), "referral.reject", "ReferralReward", id, { before: { status: r.status }, after: { reason, amount: r.amount } });
+  await notifyUsers([r.partner.userId], { type: "PAYOUT", title: "Reward not approved", body: `${formatINR(r.amount)} for ${r.shop.name}: ${reason}`, link: "/refer" }).catch(() => undefined);
+  return { ok: true };
+}
+
+/** The shop was refunded after the reward was paid: take it back from the next payout. */
+export async function reverseReward(actor: SessionUser, id: string, reason: string) {
+  const r = await db.referralReward.findUnique({ where: { id }, include: { partner: { select: { userId: true } }, shop: { select: { name: true } } } });
+  if (!r) throw notFound("Reward");
+  const done = await db.referralReward.updateMany({ where: { id, status: "PAID", reversedAt: null }, data: { reversedAt: new Date(), reason } });
+  if (done.count !== 1) throw conflict("Only a paid reward can be taken back, once");
+  await audit(actorOf(actor), "referral.reverse", "ReferralReward", id, { after: { reason, amount: r.amount } });
+  await notifyUsers([r.partner.userId], { type: "PAYOUT", title: "Reward taken back", body: `${formatINR(r.amount)} for ${r.shop.name} will be deducted from your next payout: ${reason}`, link: "/refer" }).catch(() => undefined);
+  return { ok: true };
+}
+
+export const zReferralPay = z.object({
+  /** What the admin saw as the amount to transfer, so a reward approved meanwhile isn't marked paid by mistake. */
+  netAmount: z.number().int().min(1),
+  tdsBps: z.number().int().min(0).max(3000),
+  reference: z.string().trim().min(3, "Enter the UTR / transaction id").max(80),
+  payoutMethod: z.enum(PAYOUT_METHODS).default("IMPS"),
+  paidAt: z.coerce.date().optional(),
+  proofUrl: z.string().trim().url().max(500).optional().nullable(),
+  notes: z.string().trim().max(300).optional().nullable(),
+});
+
+/** TDS in whole rupees; net is what goes to the bank. */
+export function payoutAmounts(gross: number, recovered: number, tdsBps: number) {
+  const taxable = gross - recovered;
+  const tds = Math.round(applyBps(taxable, tdsBps) / 100) * 100;
+  return { tds, net: taxable - tds };
+}
+
+/** Record the transfer of everything approved for one referrer. */
+export async function payReferrer(actor: SessionUser, partnerId: string, input: z.infer<typeof zReferralPay>) {
+  if ((await getSettings(true)).referral.tdsBps == null) throw badRequest("Set the TDS rate in Refer & Earn settings first");
+  const { payout, userId } = await db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "ReferralPartner" WHERE id = ${partnerId} FOR UPDATE`;
+    const p = await tx.referralPartner.findUnique({ where: { id: partnerId } });
+    if (!p) throw notFound("Referrer");
+    if (p.status !== "ACTIVE") throw conflict("This referrer is suspended");
+    const bank = referralBank(p);
+    if (!p.panLast4 || !bank) throw badRequest("The referrer must add their PAN and bank account first");
+    const due = await tx.referralReward.findMany({ where: { partnerId, status: "APPROVED", payoutId: null }, select: { id: true, amount: true } });
+    if (!due.length) throw badRequest("Nothing approved to pay");
+    const back = await tx.referralReward.findMany({ where: { partnerId, reversedAt: { not: null }, recoveredInId: null }, select: { id: true, amount: true } });
+    const gross = due.reduce((s, r) => s + r.amount, 0);
+    const recovered = back.reduce((s, r) => s + r.amount, 0);
+    if (recovered >= gross) throw badRequest(`${formatINR(recovered)} has to be taken back first, which is more than the approved rewards. Nothing to transfer yet.`);
+    const { tds, net } = payoutAmounts(gross, recovered, input.tdsBps);
+    if (net !== input.netAmount) throw conflict("The amount changed while you were paying. Refresh the page and check it again.");
+    const payout = await tx.referralPayout.create({
+      data: {
+        partnerId,
+        grossAmount: gross,
+        recoveredAmount: recovered,
+        tdsBps: input.tdsBps,
+        tdsAmount: tds,
+        netAmount: net,
+        bankSnapshot: { accountHolderName: bank.accountHolderName, accountLast4: bank.accountLast4, ifsc: bank.ifsc, bankName: bank.bankName, upiId: bank.upiId } as Prisma.InputJsonValue,
+        panLast4: p.panLast4,
+        reference: input.reference,
+        payoutMethod: input.payoutMethod,
+        proofUrl: input.proofUrl ?? null,
+        notes: input.notes ?? null,
+        paidAt: input.paidAt && input.paidAt.getTime() <= Date.now() + 60_000 ? input.paidAt : new Date(),
+        createdById: actor.id,
+      },
+    });
+    const claimed = await tx.referralReward.updateMany({ where: { id: { in: due.map((r) => r.id) }, status: "APPROVED", payoutId: null }, data: { status: "PAID", payoutId: payout.id } });
+    if (claimed.count !== due.length) throw conflict("A reward changed while you were paying. Refresh and try again.");
+    if (back.length) await tx.referralReward.updateMany({ where: { id: { in: back.map((r) => r.id) } }, data: { recoveredInId: payout.id } });
+    return { payout, userId: p.userId };
+  });
+  await audit(actorOf(actor), "referral.pay", "ReferralPayout", payout.id, { after: { gross: payout.grossAmount, tds: payout.tdsAmount, net: payout.netAmount, reference: payout.reference } });
+  await notifyUsers([userId], { type: "PAYOUT", title: "Referral payout sent", body: `${formatINR(payout.netAmount)} via ${payout.payoutMethod} · Ref ${payout.reference}`, link: "/refer" }).catch(() => undefined);
+  return payout;
+}
+
+export async function setReferrerStatus(actor: SessionUser, partnerId: string, input: { status: "ACTIVE" | "SUSPENDED"; reason?: string | null }) {
+  const p = await db.referralPartner.findUnique({ where: { id: partnerId } });
+  if (!p) throw notFound("Referrer");
+  if (input.status === "SUSPENDED" && !input.reason) throw badRequest("Give a reason");
+  await db.referralPartner.update({ where: { id: partnerId }, data: { status: input.status, suspendReason: input.status === "SUSPENDED" ? input.reason : null } });
+  await audit(actorOf(actor), "referral.status", "ReferralPartner", partnerId, { before: { status: p.status }, after: input });
+  return { ok: true };
+}
+
+/** Admin: set, change or remove who referred a shop. Counts for payments from now on. */
+export async function setShopReferrer(actor: SessionUser, shopId: string, code: string | null) {
+  const shop = await db.shop.findFirst({ where: { id: shopId, deletedAt: null }, select: { referredById: true, owner: { select: { userId: true } } } });
+  if (!shop) throw notFound("Shop");
+  const p = code ? await db.referralPartner.findUnique({ where: { code: cleanCode(code) } }) : null;
+  if (code && !p) throw badRequest("No referrer has this code");
+  if (p && p.userId === shop.owner?.userId) throw badRequest("A shop owner can't refer their own shop");
+  if ((p?.id ?? null) === shop.referredById) return { ok: true };
+  await db.shop.update({ where: { id: shopId }, data: { referredById: p?.id ?? null, referredAt: p ? new Date() : null } });
+  await audit(actorOf(actor), "shop.referrer", "Shop", shopId, { before: { referredById: shop.referredById }, after: { referredById: p?.id ?? null, code: p?.code ?? null } });
+  return { ok: true };
+}
+
+/** Everything on the admin's Refer & Earn page. PAN and account numbers are decrypted only for referrers waiting to be paid. */
+export async function referralAdmin() {
+  const [pending, approved, reversed, partners, payouts, paid] = await Promise.all([
+    db.referralReward.findMany({ where: { status: "PENDING" }, orderBy: { eligibleAt: "asc" }, take: 200, include: { shop: { select: { id: true, name: true } }, partner: { select: { id: true, code: true, status: true, user: { select: { name: true } } } }, planPurchase: { select: { baseAmount: true, paidAt: true } } } }),
+    db.referralReward.findMany({ where: { status: "APPROVED" }, orderBy: { decidedAt: "asc" }, include: { shop: { select: { name: true } } } }),
+    db.referralReward.findMany({ where: { reversedAt: { not: null }, recoveredInId: null }, select: { partnerId: true, amount: true } }),
+    db.referralPartner.findMany({ orderBy: { createdAt: "desc" }, take: 500, include: { user: { select: { name: true, email: true, phone: true, role: true } }, _count: { select: { shops: { where: { deletedAt: null } } } } } }),
+    db.referralPayout.findMany({ orderBy: { paidAt: "desc" }, take: 50, include: { partner: { select: { code: true, user: { select: { name: true } } } }, rewards: { select: { id: true, amount: true, reversedAt: true, shop: { select: { name: true } } } } } }),
+    db.referralPayout.aggregate({ _sum: { netAmount: true, tdsAmount: true } }),
+  ]);
+  const toPayIds = [...new Set(approved.map((r) => r.partnerId))];
+  const toPayRows = await db.referralPartner.findMany({ where: { id: { in: toPayIds } }, include: { user: { select: { name: true, phone: true } } } });
+  const toPay = toPayRows.map((p) => {
+    const rewards = approved.filter((r) => r.partnerId === p.id);
+    return {
+      id: p.id,
+      code: p.code,
+      status: p.status,
+      name: p.user.name,
+      phone: p.user.phone,
+      since: rewards[0].decidedAt,
+      shops: rewards.map((r) => ({ id: r.id, name: r.shop.name, amount: r.amount })),
+      gross: rewards.reduce((s, r) => s + r.amount, 0),
+      recovered: reversed.filter((r) => r.partnerId === p.id).reduce((s, r) => s + r.amount, 0),
+      pan: p.panEnc ? decryptField(p.panEnc) : null,
+      bank: p.accountNumberEnc ? { ...referralBank(p)!, accountNumber: decryptField(p.accountNumberEnc) } : null,
+    };
+  });
+  const flagIds = [...new Set([...pending.map((r) => r.partnerId), ...toPayIds])];
+  const flags = new Map(await Promise.all(flagIds.map(async (id) => [id, await referralFlags(id)] as const)));
+  return { pending, toPay, partners, payouts, flags, paidNet: paid._sum.netAmount ?? 0, tds: paid._sum.tdsAmount ?? 0 };
+}

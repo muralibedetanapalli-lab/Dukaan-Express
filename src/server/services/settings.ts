@@ -120,6 +120,18 @@ export const settingsSchema = z.object({
       billingTemplate: zTemplate,
     })
     .prefault({}),
+  /** Refer & Earn. Off until the admin opens the programme. */
+  referral: z
+    .object({
+      enabled: z.boolean().default(false),
+      standardReward: z.number().int().min(0).max(10_000_000).default(800_00), // paise per paid Standard plan
+      proReward: z.number().int().min(0).max(10_000_000).default(1400_00),
+      /** Days after payment before a reward can be approved (time for a refund). */
+      holdDays: z.number().int().min(0).max(90).default(7),
+      /** TDS on rewards. Empty until the admin enters the rate from their CA; nothing can be paid before that. */
+      tdsBps: z.number().int().min(0).max(3000).nullable().default(null),
+    })
+    .prefault({}),
 });
 
 export type PlatformSettings = z.infer<typeof settingsSchema>;

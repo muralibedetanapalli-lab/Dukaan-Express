@@ -12,6 +12,7 @@ import { audit } from "./audit";
 import { activeShopFor } from "./inventory";
 import { notifyAdmins, notifyShop } from "./notification";
 import { oneYearFrom, planSettings } from "./plan";
+import { rewardForPurchase } from "./referral";
 import { getSettings } from "./settings";
 import type { CheckoutOptions, PaymentOutcome } from "./payment";
 
@@ -100,6 +101,8 @@ export async function markPlanPaid(purchaseId: string, gatewayPaymentId: string)
     db.shop.update({ where: { id: p.shopId }, data: { ...planSettings(plan), planValidUntil: validUntil } }),
     db.planPurchase.update({ where: { id: p.id }, data: { validFrom: from, validUntil } }),
   ]);
+  // Refer & Earn must never get in the way of a paid plan; the maintenance job adds any reward missed here.
+  await rewardForPurchase(p.id).catch((e) => console.error("[referral] reward failed", p.id, e));
   const until = validUntil.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
   await notifyShop(p.shopId, {
     type: "PAYMENT_CONFIRMED",

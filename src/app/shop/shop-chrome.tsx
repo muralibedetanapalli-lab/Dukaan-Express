@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ArrowLeftRight, BookOpen, Boxes, Calculator, ChefHat, ChevronsUpDown, ClipboardList, FileText, IndianRupee, LayoutDashboard, LayoutGrid, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, UserRound, Warehouse } from "lucide-react";
+import { ArrowLeftRight, BookOpen, Boxes, Calculator, ChefHat, ChevronsUpDown, ClipboardList, FileText, Gift, IndianRupee, LayoutDashboard, LayoutGrid, Lock, LogOut, MapPin, Menu, MoreHorizontal, Receipt, Settings, Sparkles, Store, UserRound, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -44,6 +44,7 @@ const ITEMS = {
   waiters: { href: "/shop/tables/waiters", label: "Waiters", icon: UserRound },
   // Manuals and how-to guides.
   help: { href: "/shop/help", label: "Knowledge base", icon: BookOpen },
+  refer: { href: "/refer", label: "Refer & earn", icon: Gift },
 };
 /** What the shop panel shows depends on how the shop uses Dukaan: online orders, counter billing or both. */
 const NAV: Record<Mode, (typeof ITEMS)[keyof typeof ITEMS][]> = {
@@ -116,6 +117,7 @@ export function ShopChrome({
   cashier = false,
   staff = { bill: true, stock: false },
   branch = null,
+  refer = false,
   children,
 }: {
   shop: { id: string; name: string; acceptingOrders: boolean; isActive: boolean; approvalStatus: string; agreementSigned: boolean; mode: Mode; ownMenu?: boolean };
@@ -127,6 +129,8 @@ export function ShopChrome({
   /** Outlet staff logins (not the owner): they see only what their login includes. */
   cashier?: boolean;
   staff?: StaffAccess;
+  /** Refer & Earn is open (or the owner already joined). */
+  refer?: boolean;
   children: React.ReactNode;
 }) {
   const path = usePathname();
@@ -140,6 +144,7 @@ export function ShopChrome({
   const [collapsed, setCollapsed] = useState(false);
   const multiBranch = !!branch && branch.list.length > 1;
   const sections = webSections(shop.mode, cashier, !!shop.ownMenu, multiBranch, plan, staff);
+  if (refer && !cashier) sections.push({ title: "Grow", items: [ITEMS.refer] });
   const branchLabel = multiBranch ? branch!.name : null;
   // Staff with inventory get bottom tabs on phones (billing staff use the billing tabs on each billing screen).
   const staffRestaurant = restaurantLinks(plan, staff.bill ? "counter" : staff.wait ? "waiter" : staff.kitchen ? "kitchen" : "counter");
@@ -153,7 +158,7 @@ export function ShopChrome({
           : [];
   // Owners of restaurants get Tables and Kitchen next to Billing on phones.
   const ownerNav = shop.mode === "ONLINE" ? NAV[shop.mode] : NAV[shop.mode].flatMap((i) => (i === ITEMS.billing ? [i, ...restaurantLinks(plan, "owner").filter((r) => r.href !== ITEMS.waiters.href)] : [i]));
-  const nav = cashier ? staffNav : ownerNav;
+  const nav = cashier ? staffNav : refer ? [...ownerNav, ITEMS.refer] : ownerNav;
   const online = shop.mode !== "BILLING" && !cashier;
   // Phones: up to 6 tabs; with more, the last slot becomes "More".
   const mobileMain = nav.length > MOBILE_SLOTS ? nav.slice(0, MOBILE_SLOTS - 1) : nav;

@@ -1,0 +1,201 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined, set: () => undefined }) }));
+
+import { db } from "@/server/db";
+import type { SessionUser } from "@/server/auth/session";
+import { sendSignupCode, verifySignupCode } from "@/server/services/auth";
+import { signupPartner, zPartnerSignup } from "@/server/services/partner-signup";
+import {
+  addMissedRewards, approveReward, joinReferrals, payReferrer, payoutAmounts, referralFlags, referralOverview, rejectReward, reverseReward,
+  savePan, saveReferralBank, setReferrerStatus, setShopReferrer, signupReferrer, zPan, zReferrerSignup,
+} from "@/server/services/referral";
+import { updateSettingsGroup } from "@/server/services/settings";
+import { markPlanPaid, startPlanPayment, verifyPlanPayment } from "@/server/services/subscription";
+import { resetDb } from "./helpers";
+
+const asUser = (a: object) => a as unknown as SessionUser;
+const admin = asUser({ id: "admin", role: "SUPER_ADMIN" });
+let n = 0;
+const token = async (email: string) => (await verifySignupCode(email, (await sendSignupCode(email)).devCode!)).verificationToken;
+
+async function referrer() {
+  const i = ++n;
+  const email = `ref${i}@t.in`;
+  const u = await signupReferrer(zReferrerSignup.parse({ name: `Ref ${i}`, phone: `98450${String(10000 + i)}`, email, password: "Referrer@123", verificationToken: await token(email), acceptTerms: true }), "ip");
+  const p = await db.referralPartner.findUniqueOrThrow({ where: { userId: u.id } });
+  return { user: asUser(u), p };
+}
+async function shop(referralCode: string | null) {
+  const i = ++n;
+  const email = `shop${i}@t.in`;
+  const { user, shop } = await signupPartner(
+    zPartnerSignup.parse({ name: `Owner ${i}`, phone: `97450${String(10000 + i)}`, email, password: "Owner@1234", verificationToken: await token(email), referralCode, shop: { name: `Shop ${i}`, address: "12, 4th Cross", city: "Bengaluru", pincode: "560041" } }),
+    "ip",
+  );
+  const owner = asUser({ ...user, shopOwnerId: user.shopOwner!.id });
+  const pay = async (plan: "STANDARD" | "PRO") => {
+    const o = await startPlanPayment(owner, plan);
+    await verifyPlanPayment(owner, { gatewayOrderId: o.gatewayOrderId, sandboxOutcome: "success" });
+    return db.planPurchase.findUniqueOrThrow({ where: { gatewayOrderId: o.gatewayOrderId }, include: { referralReward: true } });
+  };
+  return { shop, owner, pay };
+}
+const ready = () => db.referralReward.updateMany({ data: { eligibleAt: new Date(Date.now() - 1000) } });
+const details = async (user: SessionUser, accountNumber = "123456789012", pan = "ABCDE1234F") => {
+  await savePan(user, zPan.parse({ pan }).pan);
+  await saveReferralBank(user, { accountHolderName: "Ref One", accountNumber, ifsc: "HDFC0001234", bankName: null, upiId: null });
+};
+const transfer = (netAmount: number, tdsBps = 500) => ({ netAmount, tdsBps, reference: "UTR12345", payoutMethod: "IMPS" as const });
+
+describe("Refer & Earn", () => {
+  beforeEach(async () => {
+    await resetDb();
+    await updateSettingsGroup("referral", { enabled: true, tdsBps: 500 }, null);
+  });
+
+  it("is closed by default: nobody can join and codes are ignored", async () => {
+    const { p } = await referrer();
+    await updateSettingsGroup("referral", { enabled: false }, null);
+    await expect(referrer()).rejects.toMatchObject({ status: 403 });
+    expect((await shop(p.code)).shop.referredById).toBeNull();
+  });
+
+  it("ties a shop to the code, and refuses a wrong code or a suspended referrer's", async () => {
+    const { user, p } = await referrer();
+    const s = await shop(p.code.toLowerCase());
+    expect(s.shop.referredById).toBe(p.id);
+    expect((await referralOverview(user.id))!.shops).toHaveLength(1);
+    await expect(shop("DXNOPE22")).rejects.toMatchObject({ status: 400 });
+    await setReferrerStatus(admin, p.id, { status: "SUSPENDED", reason: "Checking" });
+    await expect(shop(p.code)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("rewards the first plan, renewals, and only the difference on an upgrade", async () => {
+    const { p } = await referrer();
+    const a = await shop(p.code);
+    expect((await a.pay("STANDARD")).referralReward).toMatchObject({ kind: "NEW", amount: 800_00, status: "PENDING", partnerId: p.id });
+    expect((await a.pay("STANDARD")).referralReward).toMatchObject({ kind: "RENEWAL", amount: 800_00 });
+    const pro = await a.pay("PRO");
+    expect(pro.referralReward).toMatchObject({ kind: "UPGRADE", amount: 600_00 });
+    // Pro again next year, at the rate of that day.
+    await updateSettingsGroup("referral", { proReward: 1200_00 }, null);
+    expect((await a.pay("PRO")).referralReward).toMatchObject({ kind: "RENEWAL", amount: 1200_00 });
+    // The payment being confirmed twice doesn't pay twice.
+    await markPlanPaid(pro.id, "again");
+    expect(await addMissedRewards()).toBe(0);
+    expect(await db.referralReward.count()).toBe(4);
+
+    expect((await (await shop(null)).pay("PRO")).referralReward).toBeNull();
+  });
+
+  it("a lapsed plan bought again is a full renewal, and closing the programme keeps old referrals earning", async () => {
+    const { p } = await referrer();
+    const a = await shop(p.code);
+    const first = await a.pay("STANDARD");
+    await db.planPurchase.update({ where: { id: first.id }, data: { validUntil: new Date(Date.now() - 86400_000) } });
+    await updateSettingsGroup("referral", { enabled: false }, null);
+    expect((await a.pay("PRO")).referralReward).toMatchObject({ kind: "RENEWAL", amount: 1400_00 });
+  });
+
+  it("adds a reward that was missed when the shop paid", async () => {
+    const { p } = await referrer();
+    await (await shop(p.code)).pay("PRO");
+    await db.referralReward.deleteMany();
+    expect(await addMissedRewards()).toBe(1);
+  });
+
+  it("approves only after the waiting period, and pays with PAN, bank and TDS", async () => {
+    const { user, p } = await referrer();
+    const r = (await (await shop(p.code)).pay("PRO")).referralReward!;
+    await expect(approveReward(admin, r.id)).rejects.toMatchObject({ status: 409 });
+    await ready();
+    await approveReward(admin, r.id);
+    await expect(approveReward(admin, r.id)).rejects.toMatchObject({ status: 409 });
+    await expect(payReferrer(admin, p.id, transfer(1330_00))).rejects.toMatchObject({ status: 400 }); // no PAN or bank
+    await details(user);
+    const stored = await db.referralPartner.findUniqueOrThrow({ where: { id: p.id } });
+    expect(JSON.stringify(stored)).not.toMatch(/ABCDE1234F|123456789012/);
+    await updateSettingsGroup("referral", { tdsBps: null }, null);
+    await expect(payReferrer(admin, p.id, transfer(1330_00))).rejects.toMatchObject({ message: expect.stringContaining("TDS") });
+    await updateSettingsGroup("referral", { tdsBps: 500 }, null);
+    await expect(payReferrer(admin, p.id, transfer(1400_00))).rejects.toMatchObject({ status: 409 }); // not what was shown
+    // Two clicks at once pay once.
+    const two = await Promise.allSettled([payReferrer(admin, p.id, transfer(1330_00)), payReferrer(admin, p.id, transfer(1330_00))]);
+    expect(two.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect((await referralOverview(user.id))!.totals).toMatchObject({ pending: 0, approved: 0, paidNet: 1330_00, tds: 70_00 });
+    await expect(rejectReward(admin, r.id, "late")).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("takes a paid reward back from the next payout when the shop is refunded", async () => {
+    const { user, p } = await referrer();
+    await details(user);
+    const first = (await (await shop(p.code)).pay("STANDARD")).referralReward!;
+    await ready();
+    await approveReward(admin, first.id);
+    await payReferrer(admin, p.id, transfer(760_00));
+    await reverseReward(admin, first.id, "Shop refunded");
+    await expect(reverseReward(admin, first.id, "Shop refunded")).rejects.toMatchObject({ status: 409 });
+
+    const small = (await (await shop(p.code)).pay("STANDARD")).referralReward!;
+    await ready();
+    await approveReward(admin, small.id);
+    await expect(payReferrer(admin, p.id, transfer(1))).rejects.toMatchObject({ message: expect.stringContaining("taken back") });
+    const big = (await (await shop(p.code)).pay("PRO")).referralReward!;
+    await ready();
+    await approveReward(admin, big.id);
+    const pay = await payReferrer(admin, p.id, transfer(1330_00)); // 800 + 1400 - 800, less 5%
+    expect(pay).toMatchObject({ grossAmount: 2200_00, recoveredAmount: 800_00, tdsAmount: 70_00, netAmount: 1330_00 });
+    expect((await referralOverview(user.id))!.totals.toRecover).toBe(0);
+  });
+
+  it("nothing is approved or paid while a referrer is suspended", async () => {
+    const { user, p } = await referrer();
+    await details(user);
+    const s = await shop(p.code);
+    const a = (await s.pay("STANDARD")).referralReward!;
+    const b = (await s.pay("STANDARD")).referralReward!;
+    await ready();
+    await approveReward(admin, a.id);
+    await setReferrerStatus(admin, p.id, { status: "SUSPENDED", reason: "Checking" });
+    await expect(approveReward(admin, b.id)).rejects.toMatchObject({ status: 409 });
+    await expect(payReferrer(admin, p.id, transfer(760_00))).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("shop owners join with their own login but can't earn from their own shop", async () => {
+    const s = await shop(null);
+    const { code } = await joinReferrals(s.owner);
+    await expect(joinReferrals(s.owner)).rejects.toMatchObject({ status: 409 });
+    await expect(setShopReferrer(admin, s.shop.id, code)).rejects.toMatchObject({ status: 400 });
+    const p = await db.referralPartner.findUniqueOrThrow({ where: { code } });
+    await db.shop.update({ where: { id: s.shop.id }, data: { referredById: p.id } });
+    expect((await s.pay("PRO")).referralReward).toBeNull();
+  });
+
+  it("an admin can set the referrer; only later payments count", async () => {
+    const { p } = await referrer();
+    const s = await shop(null);
+    await s.pay("STANDARD");
+    await setShopReferrer(admin, s.shop.id, p.code);
+    expect(await addMissedRewards()).toBe(0);
+    expect((await s.pay("STANDARD")).referralReward).toMatchObject({ kind: "RENEWAL", partnerId: p.id });
+    await expect(setShopReferrer(admin, s.shop.id, "DXNOPE22")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("flags a shared PAN or bank account and a shop on the referrer's own details", async () => {
+    const a = await referrer();
+    const b = await referrer();
+    await details(a.user);
+    expect(await referralFlags(a.p.id)).toEqual([]);
+    await details(b.user);
+    const s = await shop(a.p.code);
+    await db.shop.update({ where: { id: s.shop.id }, data: { contactPhone: a.user.phone!, gstNumber: "29ABCDE1234F1Z5" } });
+    expect(await referralFlags(a.p.id)).toHaveLength(4);
+  });
+
+  it("rounds TDS to whole rupees", () => {
+    expect(payoutAmounts(1400_00, 0, 200)).toEqual({ tds: 28_00, net: 1372_00 });
+    expect(payoutAmounts(1234_50, 0, 200)).toEqual({ tds: 25_00, net: 1209_50 });
+    expect(payoutAmounts(800_00, 0, 0)).toEqual({ tds: 0, net: 800_00 });
+  });
+});

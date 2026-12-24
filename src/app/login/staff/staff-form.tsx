@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, errorMessage } from "@/lib/api-client";
 
-export function StaffLoginForm({ showRiderSignup = true, showPartnerSignup = true }: { showRiderSignup?: boolean; showPartnerSignup?: boolean }) {
+export function StaffLoginForm({ showRiderSignup = true, showPartnerSignup = true, showReferrals = false }: { showRiderSignup?: boolean; showPartnerSignup?: boolean; showReferrals?: boolean }) {
   const router = useRouter();
   const next = useSearchParams().get("next");
   const [email, setEmail] = useState("");
@@ -68,6 +68,14 @@ export function StaffLoginForm({ showRiderSignup = true, showPartnerSignup = tru
           New organization?{" "}
           <Link href="/partner-signup" className="font-semibold text-primary hover:underline">
             Sign up here
+          </Link>
+        </p>
+      )}
+      {showReferrals && (
+        <p className="text-center text-sm text-muted-foreground">
+          Know a shop owner?{" "}
+          <Link href="/refer-signup" className="font-semibold text-primary hover:underline">
+            Refer &amp; earn
           </Link>
         </p>
       )}

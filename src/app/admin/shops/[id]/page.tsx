@@ -15,6 +15,7 @@ import { ShopForm } from "../shop-form";
 import { regionFor } from "@/server/services/dealer";
 import { ShopDealerCard } from "./shop-dealer";
 import { ShopPlanCard } from "./shop-plan";
+import { ShopReferrerCard } from "./shop-referrer";
 import { branchesOf } from "@/server/services/branches";
 import { ErpLink } from "@/components/admin/erp-link";
 import { AgreementCard } from "@/components/shared/agreement-card";
@@ -32,6 +33,7 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
       images: { orderBy: { sortOrder: "asc" } },
       category: true,
       owner: { include: { user: true } },
+      referredBy: { select: { code: true, user: { select: { name: true } } } },
     },
   });
   if (!shop) notFound();
@@ -115,6 +117,7 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
         suggested={regionDealer}
         dealers={dealers.map((d) => ({ id: d.id, name: d.user.name ?? "Dealer", regions: d.regions.map((r) => r.city).join(", ") }))}
       />
+      <ShopReferrerCard shopId={id} code={shop.referredBy?.code ?? null} name={shop.referredBy?.user.name ?? null} />
       {shop.rejectionReason && shop.approvalStatus === "REJECTED" && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-800">Rejected: {shop.rejectionReason}</p>}
 
       {bills ? (
