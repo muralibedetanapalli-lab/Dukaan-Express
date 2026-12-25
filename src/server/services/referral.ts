@@ -382,7 +382,7 @@ export async function addMissedRewards(now = new Date()) {
 export async function referralOverview(userId: string) {
   const p = await db.referralPartner.findUnique({ where: { userId } });
   if (!p) return null;
-  const [shops, rewards, payouts, sums, toRecover] = await Promise.all([
+  const [shops, rewards, payouts, sums, toRecover, paid] = await Promise.all([
     db.shop.findMany({
       where: { referredById: p.id, deletedAt: null },
       orderBy: { referredAt: "desc" },
@@ -393,8 +393,8 @@ export async function referralOverview(userId: string) {
     db.referralPayout.findMany({ where: { partnerId: p.id }, orderBy: { paidAt: "desc" }, take: 50 }),
     db.referralReward.groupBy({ by: ["status"], where: { partnerId: p.id }, _sum: { amount: true } }),
     db.referralReward.findMany({ where: { partnerId: p.id, reversedAt: { not: null }, recoveredInId: null }, select: { amount: true, reversedAmount: true } }),
+    db.referralPayout.aggregate({ where: { partnerId: p.id }, _sum: { netAmount: true, tdsAmount: true } }),
   ]);
-  const paid = await db.referralPayout.aggregate({ where: { partnerId: p.id }, _sum: { netAmount: true, tdsAmount: true } });
   const sum = (s: string) => sums.find((x) => x.status === s)?._sum.amount ?? 0;
   return {
     partner: { id: p.id, code: p.code, status: p.status, suspendReason: p.suspendReason, panLast4: p.panLast4, bank: referralBank(p) },
