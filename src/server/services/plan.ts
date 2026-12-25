@@ -27,6 +27,10 @@ type PlanShop = {
   maxStaff?: number | null;
   planValidUntil?: Date | null;
 };
+/** On a free trial: the plan ends exactly when the trial does. Paying, or the admin setting a date, moves that end. */
+export const onTrial = (s: { plan: ShopPlanName; planValidUntil: Date | null; trialEndsAt: Date | null }) =>
+  (s.plan === "STANDARD" || s.plan === "PRO") && !!s.trialEndsAt && s.planValidUntil?.getTime() === s.trialEndsAt.getTime();
+
 export type PlanModule = "inventory" | "accounts" | "tables" | "kitchen" | "waiters";
 
 export function planOf(shop: PlanShop) {
@@ -136,6 +140,7 @@ export async function setShopPlan(actor: SessionUser, shopId: string, input: z.i
     planValidUntil,
   };
   const shop = await db.shop.update({ where: { id: shopId }, data, select: { id: true, name: true, ownerId: true } });
+  if (before.plan !== input.plan) await db.planChange.create({ data: { shopId, kind: "ADMIN", fromPlan: before.plan, toPlan: input.plan, validUntil: planValidUntil, byId: actor.id } });
   await audit({ id: actor.id, role: actor.role }, "shop.plan", "Shop", shopId, { before, after: data });
   const turnedOn = (
     [

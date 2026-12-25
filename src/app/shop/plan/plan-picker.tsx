@@ -7,6 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { usePayment, confirmPayment } from "@/components/customer/payment";
 import { errorMessage } from "@/lib/api-client";
+import { TimeLeft } from "@/components/shared/time-left";
+import { api } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { PLANS, PLAN_ORDER, planCharge, planRank, type PlanKey } from "@/lib/plans";
 import { cn } from "@/lib/utils";
@@ -19,11 +21,16 @@ export function PlanPicker({
   validUntil,
   usage,
   welcome,
+  trial,
+  now,
 }: {
   current: PlanKey;
   validUntil: string | null;
   usage: { outlets: number; maxOutlets: number | null; staff: number; maxStaff: number | null };
   welcome: boolean;
+  /** days: can start a trial this long. endsAt: on trial now. */
+  trial: { days: number | null; endsAt: string | null; length: number };
+  now: string;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -49,7 +56,9 @@ export function PlanPicker({
 
   const sel = PLANS[selected];
   const isCurrent = selected === current;
-  const lower = planRank(selected) < planRank(current);
+  const onTrial = !!trial.endsAt;
+  // On trial nothing is paid yet, so either plan can be chosen.
+  const lower = !onTrial && planRank(selected) < planRank(current);
 
   async function go() {
     if (selected === "FREE" || lower) {
@@ -71,6 +80,21 @@ export function PlanPicker({
     }
   }
 
+  async function tryIt() {
+    setBusy(true);
+    try {
+      await api(`/shop/plan/${selected}/trial`, { body: {} });
+      toast.success(onTrial ? `Switched to ${sel.name}. Your trial still ends at the same time.` : `Your ${sel.name} trial has started.`);
+      router.refresh();
+      if (welcome) router.push("/shop/billing");
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const tryLabel = selected === "FREE" ? null : onTrial ? (isCurrent ? null : `Switch to ${sel.name}`) : trial.days ? `Start ${trial.days}-day free trial` : null;
+
   const action =
     selected === "FREE"
       ? current === "FREE"
@@ -80,13 +104,26 @@ export function PlanPicker({
         : null
       : lower
         ? null
-        : isCurrent
+        : onTrial || trial.days
+          ? `Pay ${formatINR(planCharge(selected).total)}${tryLabel ? " now" : ` and keep ${sel.name}`}`
+          : isCurrent
           ? `Renew for 1 year · ${formatINR(planCharge(selected).total)}`
           : `Pay ${formatINR(planCharge(selected).total)} and upgrade`;
 
   return (
     <div className="space-y-4">
-      {current !== "FREE" && validUntil && (
+      {trial.endsAt && (
+        <div className="rounded-2xl border border-primary/30 bg-secondary p-4">
+          <p className="text-sm font-medium text-muted-foreground">{PLANS[current].name} free trial</p>
+          <p className="text-2xl font-extrabold text-primary">
+            <TimeLeft until={trial.endsAt} now={now} />
+          </p>
+          <p className="mt-1 text-sm">
+            You can switch between Standard and Pro until it ends. The end time stays the same. If you don&apos;t buy a plan, the shop goes back to Free and nothing is deleted.
+          </p>
+        </div>
+      )}
+      {current !== "FREE" && validUntil && !onTrial && (
         <p className="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
           You&apos;re on the <b>{PLANS[current].name}</b> plan until <b>{fmtDate(validUntil)}</b>. After that the shop goes back to Free unless you renew.
         </p>
@@ -121,7 +158,7 @@ export function PlanPicker({
                 <span className="text-2xl font-extrabold">{d.pricePerYear ? formatINR(d.pricePerYear) : "₹0"}</span>
                 <span className="text-sm text-muted-foreground">{d.pricePerYear ? " + GST / year" : " forever"}</span>
               </p>
-              {k === current && <span className="w-fit rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">Current plan</span>}
+              {k === current && <span className="w-fit rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">{onTrial ? "Trying now" : "Current plan"}</span>}
               <ul className="grid gap-1.5 text-sm">
                 {d.features.map((f) => (
                   <li key={f.text} className="flex items-start gap-2">
@@ -146,16 +183,30 @@ export function PlanPicker({
           {selected !== "FREE" && !lower && (
             <span className="block text-foreground">
               {formatINR(sel.pricePerYear)} + 18% GST ({formatINR(planCharge(selected).gst)}) = {formatINR(planCharge(selected).total)} for one year. You&apos;ll get a GST invoice in Invoices.
+              {onTrial && " Your paid year starts when the trial ends."}
             </span>
           )}
-          {selected === "PRO" && current === "STANDARD" && <span className="block text-foreground">Pro starts today and runs for one year.</span>}
+          {selected === "PRO" && current === "STANDARD" && !onTrial && <span className="block text-foreground">Pro starts today and runs for one year.</span>}
           {selected === "PRO" && current !== "PRO" && <span className="block text-foreground">Pro features marked &quot;Coming soon&quot; switch on for you as soon as they&apos;re ready.</span>}
         </p>
-        {action && (
-          <Button size="lg" onClick={go} disabled={busy}>
-            {busy && <Loader2 className="animate-spin" />} {action}
-          </Button>
-        )}
+        <div className="flex flex-col gap-2 sm:max-w-xs">
+          {selected !== "FREE" && (onTrial || trial.days) && (
+            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-100">
+              <b>Enjoy a {trial.length}-Day Free Trial.</b> Explore your selected plan and switch between eligible subscription plans during your trial period.
+            </p>
+          )}
+          {tryLabel && (
+            <Button size="lg" onClick={tryIt} disabled={busy}>
+              {busy && <Loader2 className="animate-spin" />} {tryLabel}
+            </Button>
+          )}
+          {action && (
+            <Button size="lg" variant={tryLabel ? "outline" : "default"} onClick={go} disabled={busy}>
+              {busy && !tryLabel && <Loader2 className="animate-spin" />} {action}
+            </Button>
+          )}
+          {tryLabel && !onTrial && <p className="text-center text-xs text-muted-foreground">No payment needed for the trial</p>}
+        </div>
       </div>
       {dialog}
     </div>

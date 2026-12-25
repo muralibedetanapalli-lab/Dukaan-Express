@@ -3,7 +3,7 @@ import { z } from "zod";
 /** Refer & Earn bits shared by the server and the screens. */
 
 /** Change this when the terms on /legal/referral-terms change. Each referrer's accepted version is kept. */
-export const REFERRAL_TERMS_VERSION = "1.1";
+export const REFERRAL_TERMS_VERSION = "1.2";
 
 export const REWARD_KIND = { NEW: "New plan", RENEWAL: "Renewal", UPGRADE: "Upgrade", CUSTOM: "Custom deal" } as const;
 export const REWARD_STATUS = {

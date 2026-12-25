@@ -311,6 +311,10 @@ model Shop {
   maxOutlets          Int? // outlets (branches incl. the main one) allowed; null = no limit
   maxStaff            Int? // active staff logins allowed; null = no limit
   planValidUntil      DateTime? // STANDARD / PRO: the plan drops back to FREE after this
+  /// Free trial of a yearly plan, once per owner. On trial while planValidUntil is the trial's end.
+  trialStartedAt      DateTime?
+  trialEndsAt         DateTime?
+  trialRemindedAt     DateTime?
   selfSignup          Boolean          @default(false) // created by the owner from the signup page
   /// Refer & Earn: who referred this shop. Fixed at signup; only the admin can change it.
   referredById        String?
@@ -320,36 +324,40 @@ model Shop {
   updatedAt           DateTime         @updatedAt
   deletedAt           DateTime?
 
-  address         ShopAddress?
-  hours           ShopOperatingHours[]
-  images          ShopImage[]
-  inventory       ShopInventory[]
-  orders          Order[]
-  commissions     Commission[]
-  settlements     ShopSettlement[]
-  bankAccount     ShopBankAccount?
-  badges          Badge[]
-  reviews         Review[]
-  coupons         Coupon[]
-  cartItems       CartItem[]
-  agreements      ShopAgreement[]
-  bulkPurchases   BulkOrder[]          @relation("BulkBuyer")
-  staff           ShopStaff[]
-  planPurchases   PlanPurchase[]
-  diningTables    DiningTable[]
-  tableOrders     TableOrder[]
-  kots            Kot[]
-  bills           Bill[]
-  menuItems       MenuItem[]
-  stockCategories StockCategory[]
-  stockItems      StockItem[]
-  expenses        ShopExpense[]
-  dayCloses       DayClose[]
-  khataCustomers  KhataCustomer[]
-  bulkSales       BulkOrder[]          @relation("BulkSeller")
-  branches        ShopBranch[]
-  stockTransfers  StockTransfer[]
-  referralRewards ReferralReward[]
+  address          ShopAddress?
+  hours            ShopOperatingHours[]
+  images           ShopImage[]
+  inventory        ShopInventory[]
+  orders           Order[]
+  commissions      Commission[]
+  settlements      ShopSettlement[]
+  bankAccount      ShopBankAccount?
+  badges           Badge[]
+  reviews          Review[]
+  coupons          Coupon[]
+  cartItems        CartItem[]
+  agreements       ShopAgreement[]
+  bulkPurchases    BulkOrder[]          @relation("BulkBuyer")
+  staff            ShopStaff[]
+  planPurchases    PlanPurchase[]
+  diningTables     DiningTable[]
+  tableOrders      TableOrder[]
+  kots             Kot[]
+  bills            Bill[]
+  menuItems        MenuItem[]
+  stockCategories  StockCategory[]
+  stockItems       StockItem[]
+  expenses         ShopExpense[]
+  dayCloses        DayClose[]
+  khataCustomers   KhataCustomer[]
+  bulkSales        BulkOrder[]          @relation("BulkSeller")
+  branches         ShopBranch[]
+  stockTransfers   StockTransfer[]
+  referralRewards  ReferralReward[]
+  planChanges      PlanChange[]
+  planRefunds      PlanRefund[]
+  followUps        ReferralFollowUp[]
+  renewalReminders RenewalReminder[]
 
   @@index([approvalStatus, isActive])
   @@index([ownerId])
@@ -841,27 +849,27 @@ model ShipmentTrackingEvent {
 // ───────────────────────────── Money ─────────────────────────────
 
 model Commission {
-  id             String          @id @default(cuid())
-  orderId        String?         @unique
-  order          Order?          @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  bulkOrderId    String?         @unique // set instead of orderId for a shop-to-shop bulk order
-  bulkOrder      BulkOrder?      @relation(fields: [bulkOrderId], references: [id], onDelete: Cascade)
+  id             String            @id @default(cuid())
+  orderId        String?           @unique
+  order          Order?            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  bulkOrderId    String?           @unique // set instead of orderId for a shop-to-shop bulk order
+  bulkOrder      BulkOrder?        @relation(fields: [bulkOrderId], references: [id], onDelete: Cascade)
   shopId         String
-  shop           Shop            @relation(fields: [shopId], references: [id])
+  shop           Shop              @relation(fields: [shopId], references: [id])
   baseAmount     Int // amount commission is charged on (items after coupon)
   rateBps        Int
   amount         Int
   shopEarning    Int
   settlementId   String?
-  settlement     ShopSettlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+  settlement     ShopSettlement?   @relation(fields: [settlementId], references: [id], onDelete: SetNull)
   /// Dealer share of the platform commission (amount), fixed when the order is delivered.
   dealerId       String?
-  dealer         Dealer?         @relation(fields: [dealerId], references: [id], onDelete: SetNull)
-  dealerAmount   Int             @default(0)
+  dealer         Dealer?           @relation(fields: [dealerId], references: [id], onDelete: SetNull)
+  dealerAmount   Int               @default(0)
   dealerPayoutId String?
-  dealerPayout   DealerPayout?   @relation(fields: [dealerPayoutId], references: [id], onDelete: SetNull)
+  dealerPayout   DealerPayout?     @relation(fields: [dealerPayoutId], references: [id], onDelete: SetNull)
   reversals      ChannelReversal[]
-  createdAt      DateTime        @default(now())
+  createdAt      DateTime          @default(now())
 
   @@index([shopId, createdAt])
   @@index([settlementId])
@@ -1408,7 +1416,12 @@ model PlanPurchase {
   createdById      String?
   createdAt        DateTime           @default(now())
 
+  /// Money-back guarantee, fixed when paid: only the owner's first paid plan has it.
+  refundableUntil DateTime?
+  refundedAt      DateTime?
+
   referralReward ReferralReward?
+  refund         PlanRefund?
 
   @@index([shopId, createdAt])
 }
@@ -1926,6 +1939,7 @@ model ReferralPartner {
   payouts             ReferralPayout[]
   channelApplications ChannelApplication[]
   channelDealer       Dealer?
+  followUps           ReferralFollowUp[]
 
   @@index([panHash])
   @@index([accountHash])
@@ -2070,4 +2084,98 @@ model ChannelReversal {
 
   @@index([commissionId])
   @@index([payoutId])
+}
+
+enum PlanChangeKind {
+  TRIAL_STARTED
+  TRIAL_SWITCHED
+  TRIAL_ENDED
+  PAID
+  EXPIRED
+  REFUNDED
+  ADMIN
+}
+
+/// Every change of a shop's plan. Never deleted.
+model PlanChange {
+  id         String         @id @default(cuid())
+  shopId     String
+  shop       Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  kind       PlanChangeKind
+  fromPlan   ShopPlan
+  toPlan     ShopPlan
+  validUntil DateTime?
+  byId       String?
+  createdAt  DateTime       @default(now())
+
+  @@index([shopId, createdAt])
+  @@index([createdAt])
+}
+
+enum PlanRefundStatus {
+  REQUESTED
+  REJECTED
+  PROCESSING // approved, sent to Cashfree
+  FAILED // Cashfree didn't take it; the admin can try again
+  PROCESSED
+}
+
+/// Money-back guarantee: the owner asks, the admin approves, Cashfree pays back, then the plan ends.
+model PlanRefund {
+  id               String           @id @default(cuid())
+  purchaseId       String           @unique
+  purchase         PlanPurchase     @relation(fields: [purchaseId], references: [id])
+  shopId           String
+  shop             Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  amount           Int // paise, GST included
+  baseAmount       Int
+  gstAmount        Int
+  reason           String
+  status           PlanRefundStatus @default(REQUESTED)
+  requestedById    String?
+  decidedById      String?
+  decidedAt        DateTime?
+  decisionNote     String?
+  providerRefundId String?          @unique // our refund id at Cashfree
+  reference        String? // Cashfree's own refund id
+  failureReason    String?
+  processedAt      DateTime?
+  /// What the shop was left with after the refund, for Veloft One.
+  planAfter        ShopPlan?
+  planAfterUntil   DateTime?
+  createdAt        DateTime         @default(now())
+
+  @@index([status, createdAt])
+  @@index([processedAt])
+}
+
+/// A referrer's note, reminder or "done" for one renewal of a shop they referred. Never deleted.
+model ReferralFollowUp {
+  id         String          @id @default(cuid())
+  partnerId  String
+  partner    ReferralPartner @relation(fields: [partnerId], references: [id])
+  shopId     String
+  shop       Shop            @relation(fields: [shopId], references: [id])
+  termEnd    DateTime // the plan end this is about
+  note       String?
+  done       Boolean         @default(false)
+  remindAt   DateTime?
+  remindedAt DateTime?
+  createdAt  DateTime        @default(now())
+
+  @@index([shopId, createdAt])
+  @@index([partnerId, createdAt])
+  @@index([remindAt])
+}
+
+/// Automatic renewal reminders already sent, so each is sent once.
+model RenewalReminder {
+  id        String   @id @default(cuid())
+  shopId    String
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  termEnd   DateTime
+  key       String // D15 = 15 days before, D0 = on the day, P1 = first one after
+  createdAt DateTime @default(now())
+
+  @@unique([shopId, termEnd, key])
 }

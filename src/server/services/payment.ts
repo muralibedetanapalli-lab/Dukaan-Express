@@ -350,6 +350,10 @@ export async function handleCashfreeWebhook(rawBody: string, signature: string |
         const { markBulkRefunded, markBulkRefundFailed } = await import("./bulk");
         if (r.refund_status === "SUCCESS") await markBulkRefunded(r.refund_id);
         else if (r.refund_status === "CANCELLED" || r.refund_status === "REJECTED") await markBulkRefundFailed(r.refund_id);
+      } else if (r.refund_id.startsWith("PLNR_")) {
+        const { markPlanRefunded, markPlanRefundFailed } = await import("./plan-refund");
+        if (r.refund_status === "SUCCESS") await markPlanRefunded(r.refund_id);
+        else if (r.refund_status === "CANCELLED" || r.refund_status === "REJECTED") await markPlanRefundFailed(r.refund_id, r.status_description);
       } else if (r.refund_status === "SUCCESS") {
         await markRefundProcessed(r.refund_id);
       } else if (r.refund_status === "CANCELLED" || r.refund_status === "REJECTED") {

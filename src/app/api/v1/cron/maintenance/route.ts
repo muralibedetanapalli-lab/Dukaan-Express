@@ -6,7 +6,9 @@ import { unauthorized } from "@/server/errors";
 import { safeEqual } from "@/server/auth/password";
 import { expireUnpaidOrders, reconcileRefunds } from "@/server/services/payment";
 import { expireUnpaidBulkOrders } from "@/server/services/bulk";
-import { expirePlans } from "@/server/services/subscription";
+import { expirePlans, remindTrials } from "@/server/services/subscription";
+import { reconcilePlanRefunds } from "@/server/services/plan-refund";
+import { sendRenewalReminders } from "@/server/services/referral-renewals";
 import { addMissedRewards, syncCustomDeals } from "@/server/services/referral";
 import { reverseRefunded } from "@/server/services/channel-commission";
 import { transitionOrder, SYSTEM } from "@/server/services/order";
@@ -42,6 +44,9 @@ export async function GET(req: NextRequest) {
       return 0;
     });
 
+    await remindTrials().catch((e) => console.warn("[cron] trial reminders failed", e));
+    await reconcilePlanRefunds().catch((e) => console.warn("[cron] plan refunds failed", e));
+    await sendRenewalReminders().catch((e) => console.warn("[cron] renewal reminders failed", e));
     await addMissedRewards().catch((e) => console.warn("[cron] referral rewards failed", e));
     await reverseRefunded().catch((e) => console.warn("[cron] channel commission refunds failed", e));
     await syncCustomDeals().catch((e) => console.warn("[cron] custom deal rewards failed", e));

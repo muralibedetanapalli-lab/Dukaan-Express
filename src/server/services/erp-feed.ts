@@ -378,6 +378,40 @@ export async function eventsFeed(cursor: string | null | undefined, limit: numbe
         });
       },
     },
+    {
+      // Money-back guarantee: a credit note for the plan invoice, and the money returned through Cashfree.
+      key: "plan.refunded",
+      fetch: async (pos, take) => {
+        const rows = await db.planRefund.findMany({
+          where: { status: "PROCESSED", processedAt: { not: null }, ...after(pos, "processedAt") },
+          orderBy: [{ processedAt: "asc" }, { id: "asc" }],
+          take,
+          include: { shop: { select: { name: true } }, purchase: { select: { plan: true } } },
+        });
+        return rows.map((r) => ({
+          pos: [iso(r.processedAt!), r.id] as Pos,
+          item: {
+            id: `plan.refunded:${r.id}`,
+            type: "plan.refunded",
+            occurredAt: iso(r.processedAt!),
+            data: {
+              refundId: r.id,
+              purchaseId: r.purchaseId,
+              shopId: r.shopId,
+              shopName: r.shop.name,
+              plan: r.purchase.plan,
+              baseAmount: r.baseAmount,
+              gstRateBps: r.gstAmount ? 1800 : 0,
+              total: r.amount,
+              gatewayRefundId: r.reference ?? r.providerRefundId,
+              // What the shop is on after the refund.
+              planAfter: r.planAfter ?? "FREE",
+              planAfterUntil: r.planAfterUntil ? iso(r.planAfterUntil) : null,
+            },
+          },
+        }));
+      },
+    },
   ];
   return walk(sources, cursor, limit);
 }

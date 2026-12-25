@@ -198,7 +198,7 @@ export function SyncDeals() {
   );
 }
 
-type Settings = { enabled: boolean; standardReward: number; proReward: number; customBps: number; channelMinShops: number; holdDays: number; tdsBps: number | null };
+type Settings = { enabled: boolean; standardReward: number; proReward: number; customBps: number; channelMinShops: number; holdDays: number; tdsBps: number | null; renewalReminderDays: number[]; renewalAfterEveryDays: number; renewalAfterTimes: number };
 
 export function ReferralSettings({ initial }: { initial: Settings }) {
   const router = useRouter();
@@ -208,12 +208,15 @@ export function ReferralSettings({ initial }: { initial: Settings }) {
   const [custom, setCustom] = useState(String(initial.customBps / 100));
   const [min, setMin] = useState(String(initial.channelMinShops));
   const [hold, setHold] = useState(String(initial.holdDays));
+  const [before, setBefore] = useState(initial.renewalReminderDays.join(", "));
+  const [every, setEvery] = useState(String(initial.renewalAfterEveryDays));
+  const [times, setTimes] = useState(String(initial.renewalAfterTimes));
   const [tds, setTds] = useState(initial.tdsBps == null ? "" : String(initial.tdsBps / 100));
   const [busy, setBusy] = useState(false);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if ([std, pro, custom, min, hold].includes("")) return void toast.error("Fill in every box except TDS");
+    if ([std, pro, custom, min, hold, before.trim(), every, times].includes("")) return void toast.error("Fill in every box except TDS");
     if (enabled && !initial.enabled && !confirm("Open Refer & Earn? The signup page, the terms and the shop menu item become visible to everyone.")) return;
     setBusy(true);
     try {
@@ -221,7 +224,7 @@ export function ReferralSettings({ initial }: { initial: Settings }) {
         method: "PATCH",
         body: {
           group: "referral",
-          values: { enabled, standardReward: Math.round(Number(std) * 100), proReward: Math.round(Number(pro) * 100), customBps: Math.round(Number(custom) * 100), channelMinShops: Number(min), holdDays: Number(hold), tdsBps: tds === "" ? null : Math.round(Number(tds) * 100) },
+          values: { enabled, standardReward: Math.round(Number(std) * 100), proReward: Math.round(Number(pro) * 100), customBps: Math.round(Number(custom) * 100), channelMinShops: Number(min), holdDays: Number(hold), tdsBps: tds === "" ? null : Math.round(Number(tds) * 100), renewalReminderDays: [...new Set(before.split(/[^0-9]+/).filter(Boolean).map(Number))], renewalAfterEveryDays: Number(every), renewalAfterTimes: Number(times) },
         },
       });
       toast.success("Saved");
@@ -251,8 +254,20 @@ export function ReferralSettings({ initial }: { initial: Settings }) {
           <Num id="s-hold" label="Approve after (days)" value={hold} set={(v) => setHold(v.replace(/\D/g, ""))} />
           <Num id="s-tds" label="TDS (%)" value={tds} set={setTds} placeholder="Not set" />
         </div>
+        <fieldset className="grid gap-3 border-t pt-4 md:grid-cols-3">
+          <legend className="float-left mb-1 w-full font-semibold md:col-span-3">Renewal reminders to referrers</legend>
+          <div className="grid gap-1.5">
+            <Label htmlFor="s-before" className="text-xs">
+              Days before the plan ends
+            </Label>
+            <Input id="s-before" value={before} onChange={(e) => setBefore(e.target.value.replace(/[^0-9, ]/g, ""))} placeholder="15, 7, 3" />
+          </div>
+          <Num id="s-every" label="After it ends, repeat every (days)" value={every} set={(v) => setEvery(v.replace(/\D/g, ""))} />
+          <Num id="s-times" label="How many times" value={times} set={(v) => setTimes(v.replace(/\D/g, ""))} />
+          <p className="text-xs text-muted-foreground md:col-span-3">They are always told on the day the plan ends. The largest number above also decides when a shop moves to their follow-ups.</p>
+        </fieldset>
         <p className="text-xs text-muted-foreground">
-          New rates count for payments made after you save. Ask your CA for the TDS rate; payouts can&apos;t be recorded until it&apos;s set (enter 0 if none applies).{" "}
+          A shop&apos;s first paid plan also waits until its money-back period is over. New rates count for payments made after you save. Ask your CA for the TDS rate; payouts can&apos;t be recorded until it&apos;s set (enter 0 if none applies).{" "}
           <a href="/legal/referral-terms" target="_blank" className="font-medium text-primary hover:underline">
             Read the terms referrers accept
           </a>

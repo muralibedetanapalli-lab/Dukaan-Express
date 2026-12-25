@@ -45,6 +45,8 @@ export default async function ReferralTermsPage() {
       <Section title="3. Renewals">
         <List>
           <li>You earn again each time a shop you referred renews and pays, at the reward rate on that day.</li>
+          <li>You look after the shops you refer: we remind you before their plan ends, and you get in touch and help them renew. You can write down your follow-ups on your Refer &amp; Earn screen.</li>
+          <li>A referral stays yours when the shop&apos;s plan ends, changes or renews.</li>
           <li>If we close the programme to new referrals, you keep earning on renewals of shops you had already referred, unless these terms are changed with notice under section 9.</li>
         </List>
       </Section>
@@ -58,10 +60,11 @@ export default async function ReferralTermsPage() {
       </Section>
       <Section title="5. Approval and payment">
         <List>
-          <li>We check each reward and can approve it from {r.holdDays} days after the shop&apos;s payment, which leaves time for refunds.</li>
+          <li>We check each reward and can approve it from {r.holdDays} days after the shop&apos;s payment.{s.plans.moneyBackEnabled && <> For a shop&apos;s first paid plan we wait until its {s.plans.moneyBackDays}-day money-back period is over.</>}</li>
           <li>We aim to transfer approved rewards to your bank account within one working day of approval, once your PAN and bank details are complete.</li>
           <li>Tax is deducted at source (TDS) where the law requires it. Your earnings, TDS and payments are shown on your Refer &amp; Earn screen.</li>
           <li>If a transfer fails because of wrong bank details, we pay again after you correct them.</li>
+          <li>If a shop&apos;s plan is refunded before we pay you, that reward is cancelled.</li>
           <li>If a shop is refunded after you were paid for it, that reward is deducted from your next payout.</li>
         </List>
       </Section>
@@ -69,7 +72,7 @@ export default async function ReferralTermsPage() {
         <List>
           <li>Fake shops, artificial purchases, duplicate accounts or false information.</li>
           <li>Collecting money from shops on our behalf, or promising prices, discounts or features we haven&apos;t published.</li>
-          <li>Misusing information about shops or their customers.</li>
+          <li>Misusing information about shops or their customers. You see a shop&apos;s business name, owner name, plan and renewal status. Use these only to help the shop with its plan, and don&apos;t pass them on.</li>
         </List>
       </Section>
       <Section title="7. Suspension">

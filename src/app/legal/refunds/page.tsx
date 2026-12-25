@@ -1,10 +1,12 @@
 import { legalContext } from "../_lib/context";
 import { Callout, Doc, List, Mail, Section } from "../_lib/ui";
 
+import { getSettings } from "@/server/services/settings";
+
 export const metadata = { title: "Cancellation & Refund Policy" };
 
 export default async function RefundsPage() {
-  const c = await legalContext();
+  const [c, { plans: s }] = await Promise.all([legalContext(), getSettings()]);
   const stages = c.cancellable.length ? c.cancellable.join(", ") : "before the shop starts preparing it";
   return (
     <Doc
@@ -54,7 +56,26 @@ export default async function RefundsPage() {
         </List>
       </Section>
 
-      <Section title="5. Contact">
+      <Section title="5. Dukaan Partner plans">
+        <List>
+          {s.trialEnabled && (
+            <li>
+              <b>Free trial:</b> a new shop owner can try the Standard or Pro plan free for {s.trialDays} days, once, and switch between them during the trial. No payment is taken. If you don&apos;t buy a plan, the shop goes back to Free.
+            </li>
+          )}
+          {s.moneyBackEnabled && (
+            <>
+              <li>
+                <b>{s.moneyBackDays}-day money-back guarantee:</b> it covers your first paid yearly plan, once per owner. Ask on the <b>Your plan</b> page within {s.moneyBackDays} days of paying. After we approve the request, the full amount including GST goes back to the account you paid from, and the plan ends.
+              </li>
+              <li>It doesn&apos;t cover renewals, later upgrades, custom plans, or accounts that misuse the offer.</li>
+            </>
+          )}
+          <li>Other plan payments are not refunded, except where the law requires it.</li>
+        </List>
+      </Section>
+
+      <Section title="6. Contact">
         <p>
           Write to <Mail to={c.supportEmail} /> or call {c.supportPhone}. If you are not satisfied with the resolution, contact our Grievance Officer, {c.grievance.name}, at <Mail to={c.grievance.email} />.
         </p>

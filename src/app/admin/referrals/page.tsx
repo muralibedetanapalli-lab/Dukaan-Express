@@ -15,6 +15,7 @@ import { istToday } from "@/server/services/agreement";
 import { termEnd } from "@/lib/agreement-template";
 import { channelAdmin } from "@/server/services/channel";
 import { referralAdmin, takenBack } from "@/server/services/referral";
+import { renewalsAdmin } from "@/server/services/referral-renewals";
 import { getSettings } from "@/server/services/settings";
 import { CopyValue } from "../finance/finance-actions";
 import { ChannelAgreementButton, ChannelLoginButton } from "./channel-actions";
@@ -37,10 +38,11 @@ function Flags({ items }: { items: string[] }) {
 }
 
 export default async function AdminReferralsPage() {
-  const [d, settings, channel, areas] = await Promise.all([
+  const [d, settings, channel, renewals, areas] = await Promise.all([
     referralAdmin(),
     getSettings(true),
     channelAdmin(),
+    renewalsAdmin(),
     db.serviceArea.findMany({ orderBy: [{ state: "asc" }, { city: "asc" }], select: { id: true, city: true, state: true, pincodes: true, dealer: { select: { id: true, user: { select: { name: true } } } } } }),
   ]);
   const regions = areas.map((a) => ({ id: a.id, label: `${a.city}${a.pincodes.length ? ` ${a.pincodes.join(", ")}` : ""}, ${a.state}`, dealerId: a.dealer?.id ?? null, dealerName: a.dealer?.user.name ?? null }));
@@ -67,6 +69,7 @@ export default async function AdminReferralsPage() {
             <TabsTrigger value="approve">Approve ({d.pending.length})</TabsTrigger>
             <TabsTrigger value="pay">Pay ({d.toPay.length})</TabsTrigger>
             <TabsTrigger value="channel">Channel Partners{applied ? ` (${applied})` : ""}</TabsTrigger>
+            <TabsTrigger value="renewals">Renewals ({renewals.length})</TabsTrigger>
             <TabsTrigger value="people">Referrers</TabsTrigger>
             <TabsTrigger value="history">Payouts</TabsTrigger>
             <TabsTrigger value="settings">Settings</TabsTrigger>
@@ -258,6 +261,46 @@ export default async function AdminReferralsPage() {
                   </ActionButton>
                 )}
               </div>
+            </Card>
+          ))}
+        </TabsContent>
+
+        <TabsContent value="renewals" className="mt-4 space-y-3">
+          {renewals.length === 0 && <EmptyState icon={Clock} title="No renewals due" description="Referred shops whose plan ends soon, or has ended, show here with their referrer's follow-ups." />}
+          {renewals.map((x) => (
+            <Card key={x.shopId} className="gap-2 p-4 text-sm">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <Link href={`/admin/shops/${x.shopId}`} className="font-semibold text-primary hover:underline">
+                    {x.business}
+                  </Link>
+                  <p className="text-xs text-muted-foreground">
+                    <span className="font-mono">{x.ref}</span> · referred by {x.partner.name} ({x.partner.code}, {x.partner.phone})
+                  </p>
+                </div>
+                <div className="text-right">
+                  <Pill tone={x.daysLeft! > 0 ? "warning" : "danger"}>{x.renewal}</Pill>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {x.plan && planLabel(x.plan)} · {x.daysLeft! > 0 ? "ends" : "ended"} {fmtDate(x.until)}
+                  </p>
+                </div>
+              </div>
+              {x.followUps.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No follow-up written down yet</p>
+              ) : (
+                <ul className="space-y-1 rounded-xl bg-muted/60 p-3">
+                  {x.followUps.slice(0, 5).map((f) => (
+                    <li key={f.id}>
+                      <span className="text-xs text-muted-foreground">
+                        {fmtDate(f.createdAt)}
+                        {f.done && " · Followed up"}
+                        {f.remindAt && ` · Reminder for ${fmtDate(f.remindAt)}`}
+                      </span>
+                      {f.note && <span className="block break-words">{f.note}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Card>
           ))}
         </TabsContent>

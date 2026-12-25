@@ -120,6 +120,15 @@ export const settingsSchema = z.object({
       billingTemplate: zTemplate,
     })
     .prefault({}),
+  /** Yearly plans bought online: free trial and money-back guarantee. */
+  plans: z
+    .object({
+      trialEnabled: z.boolean().default(true),
+      trialDays: z.number().int().min(1).max(30).default(3),
+      moneyBackEnabled: z.boolean().default(true),
+      moneyBackDays: z.number().int().min(1).max(90).default(30),
+    })
+    .prefault({}),
   /** Refer & Earn. Off until the admin opens the programme. */
   referral: z
     .object({
@@ -132,6 +141,11 @@ export const settingsSchema = z.object({
       channelMinShops: z.number().int().min(1).max(1000).default(21),
       /** Days after payment before a reward can be approved (time for a refund). */
       holdDays: z.number().int().min(0).max(90).default(7),
+      /** Days before a referred shop's plan ends when its referrer is reminded (they're always told on the day). */
+      renewalReminderDays: z.array(z.number().int().min(1).max(90)).min(1).max(6).default([15, 7, 3]),
+      /** After the plan ended: remind every so many days, this many times, until it's renewed. */
+      renewalAfterEveryDays: z.number().int().min(1).max(60).default(7),
+      renewalAfterTimes: z.number().int().min(0).max(12).default(4),
       /** TDS on rewards. Empty until the admin enters the rate from their CA; nothing can be paid before that. */
       tdsBps: z.number().int().min(0).max(3000).nullable().default(null),
     })

@@ -185,7 +185,7 @@ export function SignupForm({ riderAreas, partner = false, referrer = false, refe
         <div className="grid gap-2">
           <Label htmlFor="refcode">Referral code (optional)</Label>
           <Input id="refcode" value={refCode} onChange={(e) => setRefCode(e.target.value.toUpperCase())} maxLength={20} className="h-11 font-mono" autoComplete="off" placeholder="e.g. DX7K2M9P" />
-          <p className="text-xs text-muted-foreground">If someone told you about Dukaan Partner, enter their code.</p>
+          <p className="text-xs text-muted-foreground">If someone told you about Dukaan Partner, enter their code. They will see your business name, your name and your plan, so they can help you renew. They can&apos;t see your phone number, address, sales or customers.</p>
         </div>
       )}
 

@@ -27,6 +27,7 @@ import {
   UserCog,
   Users,
   Zap,
+  RotateCcw,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
@@ -49,6 +50,7 @@ const NAV = [
   { href: "/admin/riders", label: "Riders", icon: Bike },
   { href: "/admin/top-performers", label: "Top performers", icon: Trophy },
   { href: "/admin/finance", label: "Commission & payouts", icon: IndianRupee },
+  { href: "/admin/plans", label: "Trials & refunds", icon: RotateCcw, badge: "plans" },
   { href: "/admin/referrals", label: "Refer & Earn", icon: Gift, badge: "referrals" },
   { href: "/admin/reports", label: "Reports", icon: FileSpreadsheet },
   { href: "/admin/marketing", label: "Coupons & banners", icon: Megaphone },

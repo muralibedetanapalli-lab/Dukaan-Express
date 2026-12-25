@@ -6,9 +6,10 @@ import { getSessionUser } from "@/server/auth/session";
 import { partnerUrl } from "@/server/env";
 import { channelStatus } from "@/server/services/channel";
 import { referralOverview, takenBack } from "@/server/services/referral";
+import { referralRecords } from "@/server/services/referral-renewals";
 import { getSettings } from "@/server/services/settings";
 import { Card } from "@/components/ui/card";
-import { EmptyState, StatCard } from "@/components/shared/misc";
+import { StatCard } from "@/components/shared/misc";
 import { Pill } from "@/components/shared/status-badge";
 import { fmtDate } from "@/lib/format";
 import { bpsToPercent, formatINR } from "@/lib/money";
@@ -17,6 +18,7 @@ import { Progress } from "@/components/ui/progress";
 import { planLabel } from "@/lib/plans";
 import { CHANNEL_STATUS, REWARD_KIND, REWARD_STATUS } from "@/lib/referral";
 import { BankAccountCard } from "@/app/shop/earnings/payout-client";
+import { Referrals } from "./referrals";
 import { JoinButton, PanCard, ShareCard } from "./refer-client";
 
 export default async function ReferPage() {
@@ -53,7 +55,7 @@ export default async function ReferPage() {
 
   const active = o.partner.status === "ACTIVE" && r.enabled;
   const link = `${partnerUrl()}/partner-signup?ref=${o.partner.code}`;
-  const channel = await channelStatus(o.partner.id);
+  const [channel, records] = await Promise.all([channelStatus(o.partner.id), referralRecords(o.partner.id)]);
   const qr = await QRCode.toString(link, { type: "svg", margin: 1 });
   const missing = !o.partner.panLast4 || !o.partner.bank;
 
@@ -75,7 +77,7 @@ export default async function ReferPage() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Shops" value={o.shops.length} icon={Store} />
-        <StatCard label="Checking" value={formatINR(o.totals.pending)} icon={Clock} tone="warning" hint={`Approved after ${r.holdDays} days`} />
+        <StatCard label="Checking" value={formatINR(o.totals.pending)} icon={Clock} tone="warning" hint="Each shows its date below" />
         <StatCard label="To be paid" value={formatINR(o.totals.approved)} icon={Wallet} tone="primary" hint={o.totals.toRecover ? `${formatINR(o.totals.toRecover)} will be deducted` : "Before TDS"} />
         <StatCard label="Paid to you" value={formatINR(o.totals.paidNet)} icon={CheckCircle2} tone="success" hint={o.totals.tds ? `${formatINR(o.totals.tds)} TDS deducted` : undefined} />
       </div>
@@ -110,6 +112,8 @@ export default async function ReferPage() {
           </div>
         )}
       </Card>
+
+      <Referrals records={records} />
 
       {missing && (o.totals.pending > 0 || o.totals.approved > 0) && <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-medium text-amber-900">Add your PAN and bank account below so we can pay you.</p>}
       <div className="grid gap-4 md:grid-cols-2">
@@ -159,30 +163,6 @@ export default async function ReferPage() {
                   </p>
                 </div>
                 <p className="shrink-0 font-bold tabular-nums text-emerald-700">{formatINR(p.netAmount)}</p>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-
-      {o.shops.length === 0 ? (
-        <EmptyState icon={Store} title="No shops yet" description="Share your code with shop owners. Shops that sign up with it show here." />
-      ) : (
-        <Card className="gap-0 p-0">
-          <p className="border-b px-4 py-3 font-semibold">Shops you referred</p>
-          <ul className="divide-y">
-            {o.shops.map((s) => (
-              <li key={s.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="min-w-0">
-                  <p className="truncate font-semibold">{s.name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {s.address?.city ? `${s.address.city} · ` : ""}Joined {fmtDate(s.referredAt)}
-                  </p>
-                </div>
-                <div className="shrink-0 text-right">
-                  <Pill tone={s.plan === "FREE" ? "neutral" : "success"}>{planLabel(s.plan)}</Pill>
-                  {s.planValidUntil && <p className="mt-1 text-xs text-muted-foreground">Until {fmtDate(s.planValidUntil)}</p>}
-                </div>
               </li>
             ))}
           </ul>

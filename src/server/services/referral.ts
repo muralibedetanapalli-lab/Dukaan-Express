@@ -197,13 +197,15 @@ export async function rewardForPurchase(purchaseId: string) {
     where: { id: purchaseId },
     include: { referralReward: { select: { id: true } }, shop: { select: { id: true, name: true, referredAt: true, owner: { select: { userId: true } }, referredBy: { select: { id: true, userId: true } } } } },
   });
-  if (!p || p.status !== "PAID" || !p.paidAt || p.referralReward || !p.shop.referredBy) return null;
+  if (!p || p.status !== "PAID" || !p.paidAt || p.refundedAt || p.referralReward || !p.shop.referredBy) return null;
   // Only payments made after the shop was tied to the referrer count, and never one's own shop.
   if (p.shop.referredAt && p.paidAt < p.shop.referredAt) return null;
   if (p.shop.owner?.userId === p.shop.referredBy.userId) return null;
-  const earlier = await db.planPurchase.findMany({ where: { shopId: p.shopId, status: "PAID", id: { not: p.id }, paidAt: { lte: p.paidAt } }, select: { plan: true, validUntil: true } });
+  const earlier = await db.planPurchase.findMany({ where: { shopId: p.shopId, status: "PAID", refundedAt: null, id: { not: p.id }, paidAt: { lte: p.paidAt } }, select: { plan: true, validUntil: true } });
   const { kind, amount } = rewardFor(p.plan, earlier, p.paidAt, settings);
   if (amount <= 0) return null;
+  // Never before the shop's money-back period is over.
+  const eligibleAt = new Date(Math.max(p.paidAt.getTime() + settings.holdDays * 86400_000, p.refundableUntil?.getTime() ?? 0));
   const reward = await db.referralReward
     .create({
       data: {
@@ -213,7 +215,7 @@ export async function rewardForPurchase(purchaseId: string) {
         kind,
         plan: p.plan,
         amount,
-        eligibleAt: new Date(p.paidAt.getTime() + settings.holdDays * 86400_000),
+        eligibleAt,
       },
     })
     .catch((e: unknown) => {
@@ -224,7 +226,7 @@ export async function rewardForPurchase(purchaseId: string) {
   await notifyUsers([p.shop.referredBy.userId], {
     type: "PAYOUT",
     title: `You earned ${formatINR(amount)}`,
-    body: `${p.shop.name} ${kind === "RENEWAL" ? "renewed its plan" : kind === "UPGRADE" ? "upgraded its plan" : "bought a plan"}. We'll check it and approve it after ${settings.holdDays} days.`,
+    body: `${p.shop.name} ${kind === "RENEWAL" ? "renewed its plan" : kind === "UPGRADE" ? "upgraded its plan" : "bought a plan"}. We can approve it from ${eligibleAt.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}.`,
     link: "/refer",
   }).catch(() => undefined);
   return reward;
@@ -331,6 +333,29 @@ async function followReceipt(r: Prisma.ReferralRewardGetPayload<{ include: { par
   return true;
 }
 
+/**
+ * The plan a reward was for was refunded: refuse the reward, or take it back from the next payout if it was paid.
+ * When the shop had already upgraded, that reward was only the difference, so the first one stays.
+ */
+export async function cancelRewardForRefund(tx: Prisma.TransactionClient, purchaseId: string) {
+  const r = await tx.referralReward.findUnique({ where: { planPurchaseId: purchaseId }, include: { partner: { select: { userId: true } }, shop: { select: { name: true } } } });
+  if (!r) return null;
+  if (await tx.referralReward.count({ where: { shopId: r.shopId, kind: "UPGRADE", status: { not: "REJECTED" }, createdAt: { gt: r.createdAt }, planPurchase: { refundedAt: null } } })) return null;
+  const reason = "The shop's plan was refunded";
+  const unpaid = await tx.referralReward.updateMany({ where: { id: r.id, status: { in: ["PENDING", "APPROVED"] }, payoutId: null }, data: { status: "REJECTED", decidedAt: new Date(), reason } });
+  const paid = unpaid.count ? { count: 0 } : await tx.referralReward.updateMany({ where: { id: r.id, status: "PAID", reversedAt: null }, data: { reversedAt: new Date(), reversedAmount: r.amount, reason } });
+  if (!unpaid.count && !paid.count) return null;
+  return {
+    notify: () =>
+      notifyUsers([r.partner.userId], {
+        type: "PAYOUT",
+        title: paid.count ? "Reward taken back" : "Reward cancelled",
+        body: `${r.shop.name}'s plan was refunded, so ${formatINR(r.amount)} ${paid.count ? "will be deducted from your next payout" : "won't be paid"}.`,
+        link: "/refer",
+      }).catch(() => undefined),
+  };
+}
+
 /** Paid shops that count towards Regional Channel Partner: at least one approved reward that wasn't fully taken back. */
 export async function paidShops(partnerId: string) {
   const rows = await db.referralReward.findMany({ where: { partnerId, status: { in: ["APPROVED", "PAID"] } }, select: { shopId: true, amount: true, reversedAt: true, reversedAmount: true } });
@@ -343,7 +368,7 @@ export const takenBack = (r: { amount: number; reversedAmount: number | null }) 
 /** Cron: rewards that couldn't be created when the shop paid (last 60 days). */
 export async function addMissedRewards(now = new Date()) {
   const rows = await db.planPurchase.findMany({
-    where: { status: "PAID", paidAt: { gt: new Date(now.getTime() - 60 * 86400_000) }, referralReward: null, shop: { referredById: { not: null } } },
+    where: { status: "PAID", refundedAt: null, paidAt: { gt: new Date(now.getTime() - 60 * 86400_000) }, referralReward: null, shop: { referredById: { not: null } } },
     select: { id: true },
     take: 200,
   });
@@ -362,7 +387,7 @@ export async function referralOverview(userId: string) {
       where: { referredById: p.id, deletedAt: null },
       orderBy: { referredAt: "desc" },
       take: 200,
-      select: { id: true, name: true, plan: true, planValidUntil: true, referredAt: true, address: { select: { city: true } } },
+      select: { id: true }, // what the referrer sees of a shop comes from referral-renewals.ts
     }),
     db.referralReward.findMany({ where: { partnerId: p.id }, orderBy: { createdAt: "desc" }, take: 100, include: { shop: { select: { name: true } } } }),
     db.referralPayout.findMany({ where: { partnerId: p.id }, orderBy: { paidAt: "desc" }, take: 50 }),
@@ -410,9 +435,11 @@ export async function referralFlags(partnerId: string) {
 
 /** `excludedAmount`: for custom deals, costs passed on to others (hardware, SMS…) that earn nothing. */
 export async function approveReward(actor: SessionUser, id: string, excludedAmount = 0) {
-  const r = await db.referralReward.findUnique({ where: { id }, include: { partner: { select: { status: true, userId: true } }, shop: { select: { name: true } } } });
+  const r = await db.referralReward.findUnique({ where: { id }, include: { partner: { select: { status: true, userId: true } }, shop: { select: { name: true } }, planPurchase: { select: { refund: { select: { status: true } } } } } });
   if (!r) throw notFound("Reward");
   if (r.status !== "PENDING") throw conflict("This reward is already decided");
+  const refund = r.planPurchase?.refund;
+  if (refund && refund.status !== "REJECTED") throw conflict("The shop asked for its money back. Settle that request first.");
   if (r.partner.status !== "ACTIVE") throw conflict("This referrer is suspended");
   if (r.eligibleAt > new Date()) throw conflict("The refund window for this payment isn't over yet");
   if (excludedAmount && r.kind !== "CUSTOM") throw badRequest("Only custom deals can leave out costs");

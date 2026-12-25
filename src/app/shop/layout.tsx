@@ -9,6 +9,9 @@ import { ShopChrome } from "./shop-chrome";
 import { AgreementPending } from "./agreement-pending";
 import { db } from "@/server/db";
 import { currentBranch } from "@/server/services/branches";
+import Link from "next/link";
+import { TimeLeft } from "@/components/shared/time-left";
+import { onTrial } from "@/server/services/plan";
 import { partnerOf, referralOpen } from "@/server/services/referral";
 
 export const dynamic = "force-dynamic";
@@ -108,6 +111,14 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
       branch={await branchFor(shop)}
       refer={(await referralOpen()) || !!(await partnerOf(user.id))}
     >
+      {onTrial(shop) && shop.trialEndsAt! > new Date() && (
+        <Link href="/shop/plan" className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-primary/30 bg-secondary px-4 py-2.5 text-sm print:hidden">
+          <span>
+            <b>{planLabel(shop.plan)} free trial</b> · <TimeLeft until={shop.trialEndsAt!.toISOString()} now={new Date().toISOString()} />
+          </span>
+          <span className="font-semibold text-primary">Switch or buy a plan</span>
+        </Link>
+      )}
       {needsAgreement ? <AgreementPending shopId={shop.id} shopName={shop.name} sentTo={sent?.sentTo ?? null} /> : children}
     </ShopChrome>
   );
