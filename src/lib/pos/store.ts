@@ -24,6 +24,11 @@ export type QueuedBill = {
   customerPhone: string | null;
   /** Billing a table's running order: the server closes the order when this bill syncs. */
   tableOrderId?: string | null;
+  /** Why there's a discount or a table's bill is below its order, and the owner's approval for it. */
+  adjustReason?: string | null;
+  approvalId?: string | null;
+  /** true: made without internet. false: the shop's bill checks were followed. Left out: bill checks are off here. */
+  offline?: boolean;
   // local only
   subtotal: number;
   total: number;

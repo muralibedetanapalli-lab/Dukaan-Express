@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/shared/misc";
 import { api, errorMessage } from "@/lib/api-client";
+import { logEvent } from "@/lib/pos/events";
 import { printKot } from "@/lib/pos/kot";
 import { cn } from "@/lib/utils";
 import type { KitchenBoard } from "@/server/services/restaurant";
@@ -141,7 +142,7 @@ export function KitchenClient({ initial }: { initial: KitchenBoard }) {
                         <span className={cn("rounded-full px-2 py-0.5 text-xs font-bold", age >= 20 ? "bg-red-100 text-red-800" : age >= 10 ? "bg-amber-100 text-amber-900" : "bg-muted text-muted-foreground")}>
                           {age} min
                         </span>
-                        <Button variant="ghost" size="icon" className="size-7" onClick={() => printKot(k.ticket)} aria-label={`Print KOT ${k.number}`}>
+                        <Button variant="ghost" size="icon" className="size-7" onClick={() => (printKot(k.ticket), logEvent(initial.shop.id, { type: "KOT_PRINT", note: `KOT ${k.number}, ${k.tableName}` }))} aria-label={`Print KOT ${k.number}`}>
                           <Printer className="size-4" />
                         </Button>
                       </div>

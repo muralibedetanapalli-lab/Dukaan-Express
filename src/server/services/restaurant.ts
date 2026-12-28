@@ -5,6 +5,7 @@ import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
 import type { SessionUser } from "@/server/auth/session";
 import type { Prisma } from "@/generated/prisma/client";
 import { audit } from "./audit";
+import { recordBillEvents, type BillEventInput } from "./bill-events";
 import { billingCatalog, istDate } from "./billing";
 import { billingScope } from "./branches";
 import { hasModule, requireModule } from "./plan";
@@ -204,6 +205,7 @@ export async function getOrder(user: SessionUser, id: string) {
   const { shop, branch, order } = await ownOrder(user, id);
   const [catalog, waiters] = await Promise.all([billingCatalog(shop, branch.id), waiterChoices(shop.id, branch.id)]);
   return {
+    shopId: shop.id,
     order: shapeOrder(order),
     modules: { kitchen: hasModule(shop, "kitchen"), waiters: hasModule(shop, "waiters") },
     me: { id: user.id, owner: isOwner(user), counter: canBill(user) },
@@ -314,26 +316,50 @@ export async function addOrderItems(user: SessionUser, orderId: string, input: z
 export const zOrderItemChange = z.object({
   quantity: z.number().min(0).max(999).optional(),
   note: z.string().trim().max(120).nullable().optional(),
+  /** Needed to cancel an item the kitchen already has. */
+  reason: z.string().trim().max(200).optional(),
 });
 
 /**
  * Change an item. Before it goes to the kitchen anyone taking the order can change or remove it; after that only the
- * counter or the owner can cancel it (the kitchen screen shows it struck out).
+ * counter or the owner can cancel it, with a reason (the kitchen screen shows it struck out). Taking items off is recorded.
  */
 export async function changeOrderItem(user: SessionUser, orderId: string, itemId: string, input: z.infer<typeof zOrderItemChange>) {
   const { order } = await ownOrder(user, orderId);
   requireOpen(order);
   const item = order.items.find((i) => i.id === itemId);
   if (!item || item.cancelled) throw notFound("Item");
+  const left = input.quantity === undefined ? item.quantity : Math.round(input.quantity * 1000) / 1000;
+  const takenOff = (type: "ITEM_REMOVED" | "ITEM_CANCELLED"): BillEventInput => ({
+    shopId: order.shopId,
+    branchId: order.branchId,
+    type,
+    tableOrderId: orderId,
+    amount: Math.round((item.quantity - left) * item.unitPrice),
+    reason: input.reason || null,
+    details: { table: order.tableName, item: item.name, before: item.quantity, after: left, addedBy: item.addedByName },
+  });
   if (item.kotId) {
     if (input.quantity !== 0) throw conflict("This item is already with the kitchen. Add a new line for more.");
     requireCounter(user);
-    await db.tableOrderItem.update({ where: { id: itemId }, data: { cancelled: true } });
-    await audit(actorOf(user), "table_order.item_cancel", "TableOrder", orderId, { before: { item: item.name, quantity: item.quantity } });
+    if (!input.reason || input.reason.length < 3) throw badRequest("Give a reason: this item already went to the kitchen");
+    await db.$transaction(async (tx) => {
+      const r = await tx.tableOrderItem.updateMany({ where: { id: itemId, cancelled: false }, data: { cancelled: true } });
+      if (r.count !== 1) throw conflict("Already cancelled");
+      await recordBillEvents(tx, user, [takenOff("ITEM_CANCELLED")]);
+      await audit(actorOf(user), "table_order.item_cancel", "TableOrder", orderId, { before: { item: item.name, quantity: item.quantity }, after: { reason: input.reason } }, tx);
+    });
     return { ok: true };
   }
-  if (input.quantity === 0) await db.tableOrderItem.delete({ where: { id: itemId } });
-  else await db.tableOrderItem.update({ where: { id: itemId }, data: { ...(input.quantity ? { quantity: Math.round(input.quantity * 1000) / 1000 } : {}), ...(input.note !== undefined ? { note: input.note || null } : {}) } });
+  if (left < item.quantity) {
+    await db.$transaction(async (tx) => {
+      // Only while it's still not with the kitchen (it may have been sent from another phone just now).
+      const where = { id: itemId, kotId: null };
+      const r = left === 0 ? await tx.tableOrderItem.deleteMany({ where }) : await tx.tableOrderItem.updateMany({ where, data: { quantity: left, ...(input.note !== undefined ? { note: input.note || null } : {}) } });
+      if (r.count !== 1) throw conflict("This item just went to the kitchen. Refresh and try again.");
+      await recordBillEvents(tx, user, [takenOff("ITEM_REMOVED")]);
+    });
+  } else await db.tableOrderItem.update({ where: { id: itemId }, data: { ...(input.quantity ? { quantity: Math.round(input.quantity * 1000) / 1000 } : {}), ...(input.note !== undefined ? { note: input.note || null } : {}) } });
   return { ok: true };
 }
 
@@ -374,11 +400,28 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
   requireCounter(user);
   const sent = order.items.some((i) => i.kotId && !i.cancelled);
   if (sent && !input.reason) throw badRequest("Give a reason: some items already went to the kitchen");
-  await db.$transaction([
-    db.tableOrder.update({ where: { id: orderId }, data: { status: "CANCELLED", closedAt: new Date(), cancelReason: input.reason || null } }),
-    db.kot.updateMany({ where: { orderId, status: { in: ["NEW", "PREPARING"] } }, data: { status: "CANCELLED" } }),
-  ]);
-  await audit(actorOf(user), "table_order.cancel", "TableOrder", orderId, { before: { table: order.tableName, items: order.items.length }, after: { reason: input.reason ?? null } });
+  const live = order.items.filter((i) => !i.cancelled);
+  await db.$transaction(async (tx) => {
+    const r = await tx.tableOrder.updateMany({ where: { id: orderId, status: "OPEN" }, data: { status: "CANCELLED", closedAt: new Date(), cancelReason: input.reason || null } });
+    if (r.count !== 1) throw conflict("This order was just billed or cancelled on another device");
+    await tx.kot.updateMany({ where: { orderId, status: { in: ["NEW", "PREPARING"] } }, data: { status: "CANCELLED" } });
+    if (live.length) {
+      await recordBillEvents(tx, user, [
+        {
+          shopId: order.shopId,
+          branchId: order.branchId,
+          type: "ORDER_CANCELLED",
+          tableOrderId: orderId,
+          amount: live.reduce((s, i) => s + Math.round(i.quantity * i.unitPrice), 0),
+          reason: input.reason || null,
+          // Food was made and nothing was billed.
+          flagged: sent && !isOwner(user),
+          details: { table: order.tableName, waiter: order.waiterName, items: live.map((i) => ({ name: i.name, quantity: i.quantity, unitPrice: i.unitPrice, sent: !!i.kotId })) },
+        },
+      ]);
+    }
+    await audit(actorOf(user), "table_order.cancel", "TableOrder", orderId, { before: { table: order.tableName, items: order.items.length }, after: { reason: input.reason ?? null } }, tx);
+  });
   return { ok: true };
 }
 
@@ -456,7 +499,7 @@ export async function kitchenBoard(user: SessionUser) {
     orderBy: [{ createdAt: "asc" }],
   });
   return {
-    shop: { name: shop.name },
+    shop: { id: shop.id, name: shop.name },
     branch: { name: branch.name },
     me: { counter: canBill(user), kitchen: canKitchen(user) },
     serverTime: new Date().toISOString(),

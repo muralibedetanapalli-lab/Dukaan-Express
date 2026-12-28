@@ -20,6 +20,11 @@ export type ReceiptBill = {
   customerPhone?: string | null;
   /** Khata bills: what the customer paid at the counter (the rest is on their khata). */
   paidNow?: number | null;
+  /** Printed again from the bill list. */
+  copy?: boolean;
+  cancelled?: boolean;
+  /** Given back since. */
+  refunded?: number;
 };
 
 export type Line = { text: string; align?: "left" | "center" | "right"; bold?: boolean; big?: boolean };
@@ -72,6 +77,8 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
   // A shop billing without GST prints a Bill of Supply: no GSTIN, and says no GST is charged.
   if (shop.gstin && !shop.nonGst) L.push({ text: `GSTIN: ${shop.gstin}`, align: "center" });
   L.push({ text: rule });
+  if (b.cancelled) L.push({ text: "CANCELLED", align: "center", bold: true, big: true });
+  else if (b.copy) L.push({ text: "DUPLICATE COPY", align: "center", bold: true });
   if (shop.nonGst) L.push({ text: "BILL OF SUPPLY", align: "center", bold: true });
   if (b.token) L.push({ text: `TOKEN ${b.token}`, align: "center", bold: true, big: true });
   L.push({ text: pair(b.number ? `Bill No: ${b.number}` : `Ref: ${b.localRef}`, ascii(when), width) });
@@ -92,6 +99,10 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
     L.push({ text: pair("Discount", `-${rs(b.discount)}`, width) });
   }
   L.push({ text: pair("TOTAL", `Rs.${rs(b.total)}`, width), bold: true, big: width >= 40 });
+  if (b.refunded) {
+    L.push({ text: pair("Refunded", `-${rs(b.refunded)}`, width) });
+    L.push({ text: pair("Net", rs(b.total - b.refunded), width), bold: true });
+  }
   if (b.paymentMode === "CREDIT") {
     const paid = Math.min(b.paidNow ?? 0, b.total);
     if (paid > 0) L.push({ text: pair("Paid now", rs(paid), width) });

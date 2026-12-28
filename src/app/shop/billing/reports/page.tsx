@@ -82,7 +82,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           </Card>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">Profit = billing sales minus expenses. Stock bought through Inventory is added to expenses automatically; record rent, salaries and other costs in Expenses.</p>
+      <p className="text-xs text-muted-foreground">Profit = billing sales minus {r.refunds > 0 ? `refunds (${formatINR(r.refunds)}) and ` : ""}expenses. Stock bought through Inventory is added to expenses automatically; record rent, salaries and other costs in Expenses.</p>
 
       {byBranch.length > 0 && (
         <Card className="gap-0 overflow-hidden p-0">
@@ -131,7 +131,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                   <span className="text-right tabular-nums">
                     <b>{formatINR(d.sales)}</b>
                     <span className="block text-[11px] text-muted-foreground">
-                      {d.bills} bills{d.expenses ? ` · exp ${formatINR(d.expenses)}` : ""}
+                      {d.bills} bills{d.refunds ? ` · refunds ${formatINR(d.refunds)}` : ""}{d.expenses ? ` · exp ${formatINR(d.expenses)}` : ""}
                     </span>
                   </span>
                 </div>

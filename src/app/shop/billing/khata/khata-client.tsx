@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 type Customer = { id: string; name: string; phone: string | null; note: string | null; balance: number; creditLimit: number | null; updatedAt: string };
 type Entry = {
   id: string;
-  type: "CREDIT" | "PAYMENT";
+  type: "CREDIT" | "PAYMENT" | "REFUND";
   amount: number;
   paymentMode: string | null;
   billId: string | null;
@@ -289,7 +289,9 @@ export function KhataCustomerClient({ owner, shop, customer, entries }: { owner:
                 <p className="text-sm font-semibold">
                   {e.type === "PAYMENT"
                     ? `Paid · ${MODES.find((m) => m.key === e.paymentMode)?.label ?? e.paymentMode}`
-                    : e.billNumber
+                    : e.type === "REFUND"
+                      ? `Bill no. ${e.billNumber} corrected`
+                      : e.billNumber
                       ? `Bill no. ${e.billNumber}`
                       : (e.note ?? "Amount owed")}
                 </p>
@@ -301,13 +303,13 @@ export function KhataCustomerClient({ owner, shop, customer, entries }: { owner:
               </div>
               <div className="flex items-center gap-2 text-right">
                 <div>
-                  <p className={cn("text-sm font-bold tabular-nums", e.type === "PAYMENT" ? "text-emerald-700" : "text-red-600")}>
-                    {e.type === "PAYMENT" ? "−" : "+"}
+                  <p className={cn("text-sm font-bold tabular-nums", e.type === "CREDIT" ? "text-red-600" : "text-emerald-700")}>
+                    {e.type === "CREDIT" ? "+" : "−"}
                     {formatINR(e.amount)}
                   </p>
                   <p className="text-[11px] text-muted-foreground tabular-nums">Balance {formatINR(e.balanceAfter)}</p>
                 </div>
-                {owner && !(e.type === "CREDIT" && e.billId) && (
+                {owner && e.type !== "REFUND" && !(e.type === "CREDIT" && e.billId) && (
                   <Button size="icon" variant="ghost" className="size-8 text-muted-foreground" onClick={() => removeEntry(e)} aria-label="Remove entry">
                     <Trash2 className="size-4" />
                   </Button>

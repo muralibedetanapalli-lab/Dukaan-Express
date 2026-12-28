@@ -2,6 +2,7 @@ import { z } from "zod";
 import { requireModule } from "@/server/services/plan";
 import { api } from "@/server/http";
 import { billingReport } from "@/server/services/billing";
+import { audit } from "@/server/services/audit";
 import { billingScope } from "@/server/services/branches";
 import { BOLD, toPdf, toXlsx, type Table } from "@/server/services/reports";
 
@@ -18,6 +19,7 @@ function reportTables(r: Report, byBranch: { name: string; r: Report }[]): Table
         { what: "Sales", amount: r.sales, count: r.billCount },
         { what: "Discounts given", amount: r.discount, count: null },
         { what: "Average bill", amount: r.avgBill, count: null },
+        ...(r.refunds ? [{ what: "Refunds", amount: r.refunds, count: null }] : []),
         { what: "Expenses", amount: r.expenses, count: null },
         { what: "Profit", amount: r.profit, count: null, [BOLD]: 1 },
       ],
@@ -32,10 +34,10 @@ function reportTables(r: Report, byBranch: { name: string; r: Report }[]): Table
   tables.push(
     {
       title: "Day by day",
-      columns: [{ key: "date", label: "Date" }, { key: "bills", label: "Bills" }, money("sales", "Sales"), money("expenses", "Expenses"), money("profit", "Profit")],
+      columns: [{ key: "date", label: "Date" }, { key: "bills", label: "Bills" }, money("sales", "Sales"), money("refunds", "Refunds"), money("expenses", "Expenses"), money("profit", "Profit")],
       rows: [
         ...r.days.map((d) => ({ ...d })),
-        ...(r.days.length ? [{ date: "Total", bills: r.billCount, sales: r.sales, expenses: r.expenses, profit: r.profit, [BOLD]: 1 }] : []),
+        ...(r.days.length ? [{ date: "Total", bills: r.billCount, sales: r.sales, refunds: r.refunds, expenses: r.expenses, profit: r.profit, [BOLD]: 1 }] : []),
       ],
     },
     {
@@ -71,6 +73,7 @@ export const GET = api(
     const all = query.branch === "all";
     const r = await billingReport(shop.id, query.from, query.to, all ? undefined : branchId);
     if (query.format === "json") return Response.json({ data: r });
+    await audit({ id: user.id, role: user.role }, "billing.report_download", "Shop", shop.id, { after: { from: r.from, to: r.to, format: query.format, allBranches: all } });
 
     const file = `sales-${r.from}-to-${r.to}`;
     const download = (body: BodyInit, type: string, ext: string) =>
@@ -78,10 +81,10 @@ export const GET = api(
 
     if (query.format === "csv") {
       const rows = [
-        ["Date", "Bills", "Sales (Rs)", "Expenses (Rs)", "Profit (Rs)"],
-        ...r.days.map((d) => [d.date, d.bills, d.sales / 100, d.expenses / 100, d.profit / 100]),
+        ["Date", "Bills", "Sales (Rs)", "Refunds (Rs)", "Expenses (Rs)", "Profit (Rs)"],
+        ...r.days.map((d) => [d.date, d.bills, d.sales / 100, d.refunds / 100, d.expenses / 100, d.profit / 100]),
       ];
-      rows.push(["Total", r.billCount, r.sales / 100, r.expenses / 100, r.profit / 100]);
+      rows.push(["Total", r.billCount, r.sales / 100, r.refunds / 100, r.expenses / 100, r.profit / 100]);
       const csv = rows.map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\r\n");
       return download(csv, "text/csv; charset=utf-8", "csv");
     }

@@ -175,6 +175,7 @@ export async function deleteKhataEntry(user: SessionUser, entryId: string) {
   const e = await db.khataEntry.findFirst({ where: { id: entryId, shopId: shop.id, deletedAt: null } });
   if (!e) throw notFound("Entry");
   if (e.billId && e.type === "CREDIT") throw badRequest("This came from a bill. Cancel the bill instead.");
+  if (e.type === "REFUND") throw badRequest("This came from a bill correction and can't be removed.");
   await db.$transaction(async (tx) => {
     const r = await tx.khataEntry.updateMany({ where: { id: e.id, deletedAt: null }, data: { deletedAt: new Date() } });
     if (r.count !== 1) throw conflict("Already removed");

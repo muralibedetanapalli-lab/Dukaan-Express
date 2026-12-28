@@ -298,6 +298,10 @@ model Shop {
   receiptFooter       String?
   /// UPI ID shown as a QR at checkout so counter customers can pay the exact bill amount (e.g. shopname@okaxis).
   billUpiId           String?
+  /// Bill checks: over-limit discounts and table bills below their order need the owner's approval, and discounts need a reason.
+  /// Off: the same things are only recorded for the owner to look at.
+  billControls        Boolean          @default(false)
+  discountLimitBps    Int              @default(500) // discount staff can give without asking (500 = 5%)
   /// Billing-only shops with more than one branch: the first branch's name (rows with no branchId belong to it).
   mainBranchName      String           @default("Main branch")
   transferSeq         Int              @default(0) // last stock transfer number issued
@@ -344,6 +348,9 @@ model Shop {
   tableOrders      TableOrder[]
   kots             Kot[]
   bills            Bill[]
+  billRequests     BillRequest[]
+  billRefunds      BillRefund[]
+  billEvents       BillEvent[]
   menuItems        MenuItem[]
   stockCategories  StockCategory[]
   stockItems       StockItem[]
@@ -1498,7 +1505,15 @@ model Bill {
   voidedAt        DateTime?
   voidReason      String?
   voidedById      String?
+  /// Why the discount was given (or why a table's bill is lower than its order).
+  adjustReason    String?
+  /// Table bills: what the table's order came to when it was billed.
+  orderTotal      Int?
+  /// Made while the device had no internet, so nobody could be asked first (null: bills from older app versions).
+  madeOffline     Boolean?
   items           BillItem[]
+  refunds         BillRefund[]
+  requests        BillRequest[]
 
   @@unique([shopId, clientId])
   @@unique([shopId, number])
@@ -1565,10 +1580,118 @@ model DayClose {
   expectedCash  Int
   countedCash   Int?
   note          String?
+  refunds       Int      @default(0) // given back to customers that day
+  cashRefunds   Int      @default(0) // ...of which in cash (out of the drawer)
   closedById    String
   closedAt      DateTime @default(now())
 
   @@unique([shopId, branchKey, businessDate])
+}
+
+// ───────────── Bill checks (approvals, refunds, activity) ─────────────
+// Database triggers (migration bill_controls) keep these honest: issued bills keep their items and amounts, and bills,
+// refunds, requests, events and the audit log can't be deleted or rewritten, whoever is signed in.
+
+enum BillRequestKind {
+  DISCOUNT // before billing: a discount above the staff limit
+  TABLE_LOWER // before billing: a table's bill below its order
+  REFUND // after billing: money back / amount corrected
+  CANCEL // after billing: the whole bill was a mistake
+}
+
+enum BillRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+/// Someone asked for a bill to be lowered, corrected or cancelled; the owner decides.
+model BillRequest {
+  id              String            @id @default(cuid())
+  shopId          String
+  shop            Shop              @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  branchId        String?
+  kind            BillRequestKind
+  status          BillRequestStatus @default(PENDING)
+  clientRef       String // from the device: asking twice makes one request
+  billClientId    String? // before billing: the only bill this approval works for
+  billId          String?
+  bill            Bill?             @relation(fields: [billId], references: [id], onDelete: Restrict)
+  tableOrderId    String?
+  originalTotal   Int // paise, before
+  proposedTotal   Int // paise, after
+  amount          Int // paise taken off
+  reason          String
+  details         Json // items, discount, refund mode…
+  requestedById   String
+  requestedByName String?
+  requestedAt     DateTime          @default(now())
+  decidedById     String?
+  decidedByName   String?
+  decidedAt       DateTime?
+  decisionNote    String?
+  selfApproved    Boolean           @default(false) // the owner approved their own change
+  usedAt          DateTime?
+
+  @@unique([shopId, clientRef])
+  @@index([shopId, status, requestedAt])
+  @@index([billId])
+}
+
+/// Money given back (or taken off a khata) after a bill was issued. The bill itself never changes.
+model BillRefund {
+  id             String      @id @default(cuid())
+  shopId         String
+  shop           Shop        @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  branchId       String?
+  billId         String
+  bill           Bill        @relation(fields: [billId], references: [id], onDelete: Restrict)
+  requestId      String      @unique
+  amount         Int
+  paymentMode    BillPayment // how it was given back; CREDIT = taken off the customer's khata
+  businessDate   String // YYYY-MM-DD (IST) the money went back
+  reason         String
+  lines          Json? // [{ billItemId, name, quantity, amount }]
+  restocked      Boolean     @default(false)
+  requestedById  String
+  approvedById   String
+  approvedByName String?
+  createdAt      DateTime    @default(now())
+
+  @@index([shopId, businessDate])
+  @@index([billId])
+}
+
+/// What happened around bills and tables, for the owner. Only the "reviewed" columns can be filled in later.
+model BillEvent {
+  id           String    @id @default(cuid())
+  shopId       String
+  shop         Shop      @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  branchId     String?
+  type         String // see src/lib/bill-checks.ts
+  businessDate String // YYYY-MM-DD (IST)
+  billId       String?
+  billNumber   Int?
+  tableOrderId String?
+  requestId    String?
+  amount       Int?
+  staffId      String
+  staffName    String?
+  reason       String?
+  details      Json?
+  flagged      Boolean   @default(false) // worth a look by the owner
+  clientRef    String? // from the device: sent twice, saved once
+  occurredAt   DateTime  @default(now())
+  createdAt    DateTime  @default(now())
+  reviewedAt   DateTime?
+  reviewedById String?
+  reviewNote   String?
+
+  @@unique([shopId, clientRef])
+  @@index([shopId, businessDate])
+  @@index([shopId, flagged, reviewedAt])
+  @@index([billId])
 }
 
 /// Billing-only restaurants, tiffin centres, cafes: what they sell (separate from the inventory of raw stock).
@@ -1768,6 +1891,7 @@ model KhataCustomer {
 enum KhataEntryType {
   CREDIT // customer took goods (a bill, or an amount written in)
   PAYMENT // customer paid
+  REFUND // taken off after a bill was corrected (no money received)
 }
 
 model KhataEntry {

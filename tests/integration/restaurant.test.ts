@@ -88,7 +88,7 @@ describe("restaurant modules", () => {
     const order = (await db.tableOrderItem.findMany({ where: { orderId }, orderBy: { createdAt: "asc" } }))!;
     const teaLine = order.find((i) => i.name === "Tea")!;
     await expect(changeOrderItem(waiter, orderId, teaLine.id, { quantity: 0 })).rejects.toMatchObject({ status: 403 });
-    await changeOrderItem(counter, orderId, teaLine.id, { quantity: 0 });
+    await changeOrderItem(counter, orderId, teaLine.id, { quantity: 0, reason: "Ordered by mistake" });
 
     // More food: a second KOT.
     await addOrderItems(waiter, orderId, { items: [{ source: "menu", refId: tea.id, quantity: 1 }] });

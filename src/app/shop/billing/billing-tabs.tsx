@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeftRight, BookUser, CalendarCheck, ListOrdered, Printer, ReceiptText, Users, UtensilsCrossed, Wallet } from "lucide-react";
+import { ArrowLeftRight, BookUser, CalendarCheck, ListOrdered, Printer, ReceiptText, ShieldCheck, Users, UtensilsCrossed, Wallet } from "lucide-react";
 import { LinkIcon } from "@/components/shared/slow-page";
 import { cn } from "@/lib/utils";
 
@@ -14,6 +14,7 @@ const TABS = [
   { href: "/shop/billing/khata", label: "Khata", icon: BookUser, who: "all", menuOnly: false },
   { href: "/shop/billing/day", label: "Close day", icon: CalendarCheck, who: "all", menuOnly: false },
   { href: "/shop/billing/expenses", label: "Expenses", icon: Wallet, who: "cashier", menuOnly: false },
+  { href: "/shop/billing/checks", label: "Bill checks", icon: ShieldCheck, who: "owner", menuOnly: false },
   { href: "/shop/billing/staff", label: "Staff logins", icon: Users, who: "owner", menuOnly: false },
   { href: "/shop/billing/settings", label: "Printer & settings", icon: Printer, who: "all", menuOnly: false },
 ] as const;

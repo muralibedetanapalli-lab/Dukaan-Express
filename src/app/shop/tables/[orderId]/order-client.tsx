@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
+import { logEvent } from "@/lib/pos/events";
 import { printKot, type KotPrint } from "@/lib/pos/kot";
 import { cn } from "@/lib/utils";
 import type { OrderScreen, TableFloor } from "@/server/services/restaurant";
@@ -42,6 +43,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
   const [cat, setCat] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [noteFor, setNoteFor] = useState<Draft | null>(null);
+  const [cancelling, setCancelling] = useState<{ id: string; name: string } | null>(null);
   const [dialog, setDialog] = useState<"move" | "waiter" | "cancel" | null>(null);
   const [mobileTab, setMobileTab] = useState<"menu" | "order">("menu");
   const o = data.order;
@@ -111,10 +113,11 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
     }
   }
 
-  async function changeItem(id: string, quantity: number) {
+  async function changeItem(id: string, quantity: number, reason?: string) {
     setBusy(id);
     try {
-      await api(`/shop/tables/orders/${o.id}/items/${id}`, { method: "PATCH", body: { quantity } });
+      await api(`/shop/tables/orders/${o.id}/items/${id}`, { method: "PATCH", body: { quantity, reason } });
+      setCancelling(null);
       await refresh();
     } catch (e) {
       toast.error(errorMessage(e));
@@ -252,7 +255,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
             )}
             <span className="w-16 text-right">{formatINR(Math.round(i.quantity * i.unitPrice))}</span>
             {!i.cancelled && (!i.kot || data.me.counter) && (
-              <Button variant="ghost" size="icon" className="size-7" disabled={busy === i.id} onClick={() => changeItem(i.id, 0)} aria-label={i.kot ? `Cancel ${i.name}` : `Remove ${i.name}`}>
+              <Button variant="ghost" size="icon" className="size-7" disabled={busy === i.id} onClick={() => (i.kot ? setCancelling({ id: i.id, name: i.name }) : changeItem(i.id, 0))} aria-label={i.kot ? `Cancel ${i.name}` : `Remove ${i.name}`}>
                 {busy === i.id ? <Loader2 className="size-3 animate-spin" /> : i.kot ? <X className="size-3" /> : <Trash2 className="size-3" />}
               </Button>
             )}
@@ -305,7 +308,8 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
             {data.me.counter && data.modules.waiters && <DropdownMenuItem onClick={() => setDialog("waiter")}>Change waiter</DropdownMenuItem>}
             {kitchen && o.kots.length > 0 && (
               <DropdownMenuItem
-                onClick={() =>
+                onClick={() => {
+                  logEvent(data.shopId, { type: "KOT_PRINT", tableOrderId: o.id, note: `${o.tableName}, all sent items` });
                   printKot({
                     shopName: "",
                     branchName: "",
@@ -314,8 +318,8 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
                     at: new Date().toISOString(),
                     by: o.waiterName,
                     items: live.filter((i) => i.kot).map((i) => ({ name: i.name, quantity: i.quantity, note: i.note })),
-                  })
-                }
+                  });
+                }}
               >
                 <Printer className="size-4" /> Print all sent items
               </DropdownMenuItem>
@@ -375,6 +379,9 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
           onClose={() => setDialog(null)}
           onPick={(id) => update({ action: "waiter", waiterId: id === "none" ? null : id }, "Waiter changed")}
         />
+      )}
+      {cancelling && (
+        <ReasonDialog title={`Cancel ${cancelling.name}?`} text="The kitchen already has it. The owner can see the reason." busy={busy === cancelling.id} onClose={() => setCancelling(null)} onDone={(reason) => changeItem(cancelling.id, 0, reason)} />
       )}
       {dialog === "cancel" && (
         <CancelDialog sent={live.some((i) => i.kot)} busy={busy === "update"} onClose={() => setDialog(null)} onCancel={(reason) => update({ action: "cancel", reason }, `${o.tableName} order cancelled`)} />
@@ -463,6 +470,34 @@ function PickDialog({ title, options, value, busy, onClose, onPick }: { title: s
         <DialogFooter>
           <Button onClick={() => onPick(v)} disabled={busy || v === value}>
             {busy && <Loader2 className="size-4 animate-spin" />} Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReasonDialog({ title, text, busy, onClose, onDone }: { title: string; text: string; busy: boolean; onClose: () => void; onDone: (reason: string) => void }) {
+  const [reason, setReason] = useState("");
+  const quick = ["Ordered by mistake", "Guest changed their mind", "Not available", "Sent back"];
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">{text}</p>
+        <div className="flex flex-wrap gap-1.5">
+          {quick.map((x) => (
+            <Button key={x} type="button" size="sm" variant="outline" onClick={() => setReason(x)}>
+              {x}
+            </Button>
+          ))}
+        </div>
+        <Input value={reason} onChange={(e) => setReason(e.target.value.slice(0, 200))} placeholder="Reason" aria-label="Reason" />
+        <DialogFooter>
+          <Button variant="destructive" disabled={busy || reason.trim().length < 3} onClick={() => onDone(reason.trim())}>
+            {busy && <Loader2 className="size-4 animate-spin" />} Cancel item
           </Button>
         </DialogFooter>
       </DialogContent>

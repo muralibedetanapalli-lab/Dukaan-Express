@@ -5,7 +5,7 @@ import { BillsClient } from "./bills-client";
 export const metadata = { title: "Bills" };
 export const dynamic = "force-dynamic";
 
-export default async function BillsPage({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
+export default async function BillsPage({ searchParams }: { searchParams: Promise<{ date?: string; bill?: string }> }) {
   const sp = await searchParams;
   const user = (await getSessionUser())!;
   const shop = await billingShopFor(user);
@@ -14,7 +14,9 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
   const a = shop.address;
   return (
     <BillsClient
+      key={`${date}${sp.bill ?? ""}`}
       date={date}
+      openId={sp.bill ?? null}
       today={istDate()}
       owner={user.role === "SHOP_OWNER"}
       shop={{
@@ -43,7 +45,10 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
         customerName: b.customerName,
         customerPhone: b.customerPhone,
         voidReason: b.voidReason,
-        items: b.items.map((i) => ({ name: i.name, variant: i.variant, quantity: i.quantity, unitPrice: i.unitPrice })),
+        adjustReason: b.adjustReason,
+        refunds: b.refunds.map((r) => ({ id: r.id, amount: r.amount, mode: r.paymentMode, reason: r.reason, by: r.approvedByName ?? "Owner", at: r.createdAt.toISOString(), lines: (r.lines as { billItemId: string; quantity: number }[] | null) ?? [] })),
+        waiting: b.requests.map((r) => ({ id: r.id, kind: r.kind, amount: r.amount, by: r.requestedByName ?? "Staff", mine: r.requestedById === user.id }))[0] ?? null,
+        items: b.items.map((i) => ({ id: i.id, tracked: !!(i.stockItemId || i.inventoryId), lineTotal: i.lineTotal, name: i.name, variant: i.variant, quantity: i.quantity, unitPrice: i.unitPrice })),
       }))}
     />
   );

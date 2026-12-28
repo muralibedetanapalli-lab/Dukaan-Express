@@ -5,9 +5,11 @@ import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
 import { hashPassword, passwordPolicy, temporaryPassword } from "@/server/auth/password";
 import type { SessionUser } from "@/server/auth/session";
 import { zPhone } from "@/server/http";
-import type { BillPayment } from "@/generated/prisma/client";
+import type { BillPayment, Prisma } from "@/generated/prisma/client";
+import { billFingerprint, overDiscountLimit, removedFromOrder } from "@/lib/bill-checks";
 import { unitLabel } from "@/lib/format";
 import { audit } from "./audit";
+import { recordBillEvents, type BillEventInput } from "./bill-events";
 import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
 import { MAX_BILL_TOTAL, MAX_ITEM_PRICE } from "@/lib/pos/sync";
 import { billingScope } from "./branches";
@@ -193,6 +195,8 @@ export async function billingContext(user: SessionUser) {
       /** Pay-by-QR at checkout (null: not set up). */
       upiId: shop.billUpiId,
       logoUrl: shop.logoUrl,
+      /** Owner approval for big discounts and lowered table bills. */
+      controls: { on: shop.billControls, limitBps: shop.discountLimitBps },
     },
     /** Shown when the shop has more than one branch; bills, stock and tokens are per branch. */
     branch: { id: branch.id, name: branch.name, multi: branches.length > 1 },
@@ -242,6 +246,12 @@ export const zBill = z.object({
   khata: zBillKhata.nullable().optional(),
   /** Billing a table's running order (Table management): the order closes when this bill is saved. */
   tableOrderId: z.string().max(40).nullable().optional(),
+  /** Why there's a discount, or why a table's bill is below its order. */
+  adjustReason: z.string().trim().max(200).nullable().optional(),
+  /** The owner's approval for it (see bill-control.ts). */
+  approvalId: z.string().max(40).nullable().optional(),
+  /** Made without internet, so nobody could be asked. Not sent by older app versions. */
+  offline: z.boolean().optional(),
 }).refine((b) => b.paymentMode !== "CREDIT" || !!b.khata, { message: "Choose the customer for a khata bill", path: ["khata"] })
   .refine((b) => b.items.reduce((s, i) => s + i.unitPrice * i.quantity, 0) <= MAX_BILL_TOTAL, { message: "The bill amount is too large. Check the prices and quantities" });
 export type BillInput = z.infer<typeof zBill>;
@@ -286,6 +296,15 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
     if (b.discount > subtotal) throw badRequest("Discount can't be more than the bill amount");
     // A device clock far ahead can't push a bill into the future.
     const billedAt = b.billedAt.getTime() > Date.now() + 5 * 60_000 ? new Date() : b.billedAt;
+    const table = b.tableOrderId ? await tableForBill(shop.id, b.tableOrderId) : null;
+    if (table?.billedBy) {
+      // The same table billed on two devices: the second bill isn't a sale. It stays on that device until someone removes it.
+      await recordBillEvents(db, user, [
+        { shopId: shop.id, branchId: billBranch, type: "TABLE_DUPLICATE", tableOrderId: table.id, billId: table.billedBy.id, billNumber: table.billedBy.number, amount: subtotal - b.discount, flagged: true, clientRef: `dup-${b.clientId}`, details: { table: table.tableName, lines } },
+      ]);
+      throw conflict(alreadyBilled(table.tableName, table.billedBy.number));
+    }
+    const check = await checkBill(user, shop, b, lines, subtotal, table);
     // Khata bills: find (or add) the customer first, so a new customer made offline is created once.
     const khata = b.paymentMode === "CREDIT" && b.khata ? b.khata : null;
     const kCustomer = khata ? await resolveBillCustomer(shop.id, khata) : null;
@@ -312,6 +331,9 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
             cashierId: user.id,
             cashierName: user.name,
             billedAt,
+            adjustReason: check.reason,
+            orderTotal: table?.total ?? null,
+            madeOffline: b.offline ?? null,
             items: { create: lines },
           },
           select: { id: true, number: true, total: true, businessDate: true },
@@ -320,9 +342,11 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
           await postBillToKhata(tx, { shopId: shop.id, branchId: billBranch, customerId: kCustomer.id, bill, businessDate: bill.businessDate, paidNow: khata.paidNow, paidMode: khata.paidMode, user });
         }
         // A table's order billed at the counter: close it (and its kitchen tickets).
-        if (b.tableOrderId) {
-          const closed = await tx.tableOrder.updateMany({ where: { id: b.tableOrderId, shopId: shop.id, status: "OPEN" }, data: { status: "BILLED", billId: bill.id, closedAt: new Date() } });
-          if (closed.count) await tx.kot.updateMany({ where: { orderId: b.tableOrderId, status: { in: ["NEW", "PREPARING", "READY"] } }, data: { status: "SERVED", servedAt: new Date() } });
+        if (table) await closeTableOrder(tx, table, bill.id);
+        await recordBillEvents(tx, user, check.events.map((e) => ({ ...e, shopId: shop.id, branchId: billBranch, billId: bill.id, billNumber: bill.number, tableOrderId: table?.id ?? null, occurredAt: billedAt })));
+        if (check.approvalId) {
+          const used = await tx.billRequest.updateMany({ where: { id: check.approvalId, usedAt: null }, data: { usedAt: new Date(), billId: bill.id } });
+          if (used.count !== 1) throw conflict("That approval was already used. Ask the owner again.");
         }
         // Take sold units off stock (never below zero). Menu items don't track stock.
         for (const l of lines) {
@@ -356,13 +380,81 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
       throw e;
     }
   }
-  return { saved: out };
+  // The device learns here when the owner switches bill checks on or changes the limit.
+  return { saved: out, controls: { on: shop.billControls, limitBps: shop.discountLimitBps } };
+}
+
+const alreadyBilled = (tableName: string, number: number) => `${tableName} is already billed (bill no. ${number}). Remove this one so it isn't counted twice`;
+
+/** The table's order a bill is for, with what it came to, and the live bill it already has (if any). */
+async function tableForBill(shopId: string, orderId: string) {
+  const o = await db.tableOrder.findFirst({ where: { id: orderId, shopId }, include: { items: { where: { cancelled: false } } } });
+  if (!o) return null;
+  // Billed before, but that bill was cancelled: the table can be billed again.
+  const billedBy = o.billId ? await db.bill.findFirst({ where: { id: o.billId, status: "PAID" }, select: { id: true, number: true } }) : null;
+  return {
+    id: o.id,
+    tableName: o.tableName,
+    status: o.status,
+    billId: o.billId,
+    billedBy,
+    items: o.items,
+    total: o.items.reduce((s, i) => s + Math.round(i.quantity * i.unitPrice), 0),
+  };
+}
+type TableForBill = NonNullable<Awaited<ReturnType<typeof tableForBill>>>;
+
+async function closeTableOrder(tx: Prisma.TransactionClient, table: TableForBill, billId: string) {
+  // Matching on the bill it had before means only one of two devices billing at the same moment gets through.
+  const closed = await tx.tableOrder.updateMany({ where: { id: table.id, status: table.status, billId: table.billId }, data: { status: "BILLED", billId, closedAt: new Date() } });
+  if (closed.count !== 1) throw conflict(`${table.tableName} was just billed or changed on another device`);
+  await tx.kot.updateMany({ where: { orderId: table.id, status: { in: ["NEW", "PREPARING", "READY"] } }, data: { status: "SERVED", servedAt: new Date() } });
+}
+
+/**
+ * The shop's rules for a bill that takes money off: what to record for the owner, and (bill checks on) whether it may
+ * be saved at all. Bills made without internet, and bills from older app versions, are always saved and flagged:
+ * the customer has already paid and left, and refusing would hide the sale.
+ */
+async function checkBill(
+  user: SessionUser,
+  shop: { id: string; billControls: boolean; discountLimitBps: number },
+  b: BillInput,
+  lines: { name: string; variant: string | null; quantity: number; unitPrice: number }[],
+  subtotal: number,
+  table: TableForBill | null,
+) {
+  const owner = user.role === "SHOP_OWNER";
+  const over = overDiscountLimit(subtotal, b.discount, shop.discountLimitBps);
+  const removed = table ? removedFromOrder(table.items, lines) : [];
+  const enforce = shop.billControls && b.offline === false;
+  const approval = b.approvalId
+    ? await db.billRequest.findFirst({ where: { id: b.approvalId, shopId: shop.id, billClientId: b.clientId, status: "APPROVED", usedAt: null, kind: { in: ["DISCOUNT", "TABLE_LOWER"] } } })
+    : null;
+  // The approval is for this exact bill: same items, same total.
+  // …and the order hasn't grown since (a waiter adding items the bill leaves out).
+  const off = b.discount + removed.reduce((s, r) => s + r.amount, 0);
+  const fits = !!approval && off <= approval.amount && approval.proposedTotal === subtotal - b.discount && (approval.details as { fingerprint?: string }).fingerprint === billFingerprint(lines);
+  const reason = b.adjustReason || (fits ? approval.reason : null) || null;
+  if (enforce && (b.discount > 0 || removed.length) && !reason) throw badRequest("Give a reason for the discount or the items taken off");
+  if (enforce && !owner && (over || removed.length) && !fits) throw conflict(removed.length ? "This table's bill is below its order. It needs the owner's approval" : "This discount needs the owner's approval");
+  const common = { reason, requestId: fits ? approval.id : null };
+  const decided = { approvedBy: fits ? approval.decidedByName : null, byOwner: owner, offline: b.offline ?? null };
+  const events: Omit<BillEventInput, "shopId" | "branchId">[] = [];
+  if (b.discount > 0) {
+    events.push({ ...common, type: "DISCOUNT", amount: b.discount, flagged: over && !owner && !fits, details: { ...decided, subtotal, limitBps: shop.discountLimitBps, over } });
+  }
+  if (table && removed.length) {
+    events.push({ ...common, type: "TABLE_LOWER", amount: removed.reduce((s, r) => s + r.amount, 0), flagged: !owner && !fits, details: { ...decided, table: table.tableName, orderTotal: table.total, removed } });
+  }
+  if (table?.status === "CANCELLED") events.push({ ...common, type: "TABLE_CLOSED", amount: subtotal - b.discount, flagged: true, details: { table: table.tableName } });
+  return { events, reason, approvalId: fits ? approval.id : null };
 }
 
 export async function listBills(user: SessionUser, date: string) {
   const { shop, branchId } = await billingScope(user);
   if (!isDay(date)) throw badRequest("Invalid date");
-  return db.bill.findMany({ where: { shopId: shop.id, branchId, businessDate: date }, include: { items: true }, orderBy: { number: "desc" }, take: 500 });
+  return db.bill.findMany({ where: { shopId: shop.id, branchId, businessDate: date }, include: { items: true, refunds: true, requests: { where: { status: "PENDING" } } }, orderBy: { number: "desc" }, take: 500 });
 }
 
 /** Owner cancels a bill (wrong entry): it no longer counts in sales, and stock goes back. */
@@ -371,31 +463,47 @@ export async function voidBill(user: SessionUser, billId: string, reason: string
   const shop = await billingShopFor(user);
   const bill = await db.bill.findFirst({ where: { id: billId, shopId: shop.id }, include: { items: true } });
   if (!bill) throw notFound("Bill");
-  if (bill.status === "VOID") throw conflict("This bill is already cancelled");
-  await db.$transaction(async (tx) => {
-    const r = await tx.bill.updateMany({
-      where: { id: bill.id, status: "PAID" },
-      data: { status: "VOID", voidedAt: new Date(), voidReason: reason, voidedById: user.id },
-    });
-    if (r.count !== 1) throw conflict("This bill is already cancelled");
-    if (bill.khataCustomerId) await reverseBillOnKhata(tx, bill.id);
-    for (const l of bill.items) {
-      if (l.stockItemId) {
-        const rows = await tx.$queryRaw<{ quantity: number }[]>`UPDATE "StockItem" SET "quantity" = ROUND(("quantity" + ${l.quantity})::numeric, 3), "updatedAt" = NOW() WHERE "id" = ${l.stockItemId} RETURNING "quantity"`;
-        if (rows[0]) {
-          await tx.stockMovement.create({
-            data: { itemId: l.stockItemId, type: "RETURN", quantity: l.quantity, balance: Number(rows[0].quantity), billId: bill.id, note: `Bill ${bill.number} cancelled`, createdById: user.id },
-          });
-        }
-        continue;
-      }
-      const units = Math.round(l.quantity);
-      if (!l.inventoryId || units <= 0) continue;
-      await tx.$executeRaw`UPDATE "ShopInventory" SET "stock" = "stock" + ${units}, "updatedAt" = NOW() WHERE "id" = ${l.inventoryId} AND "trackStock" = true`;
-    }
-  });
-  await audit(actorOf(user), "bill.void", "Bill", bill.id, { after: { number: bill.number, reason } });
+  await db.$transaction((tx) => voidBillIn(tx, user, bill, reason));
   return { ok: true };
+}
+
+type BillWithItems = Prisma.BillGetPayload<{ include: { items: true } }>;
+
+/** Cancel a bill inside a transaction: the owner directly, or by approving someone's request. */
+export async function voidBillIn(tx: Prisma.TransactionClient, user: SessionUser, bill: BillWithItems, reason: string, request?: { id: string; requestedByName: string | null }) {
+  // One change to a bill at a time (a refund and a cancel can't both go through).
+  await tx.$queryRaw`SELECT 1 FROM "Bill" WHERE "id" = ${bill.id} FOR UPDATE`;
+  if (await tx.billRefund.count({ where: { billId: bill.id } })) throw conflict("Part of this bill was already refunded. Refund the rest instead of cancelling it.");
+  const r = await tx.bill.updateMany({
+    where: { id: bill.id, status: "PAID" },
+    data: { status: "VOID", voidedAt: new Date(), voidReason: reason, voidedById: user.id },
+  });
+  if (r.count !== 1) throw conflict("This bill is already cancelled");
+  if (bill.khataCustomerId) await reverseBillOnKhata(tx, bill.id);
+  for (const l of bill.items) {
+    if (l.stockItemId) {
+      const rows = await tx.$queryRaw<{ quantity: number }[]>`UPDATE "StockItem" SET "quantity" = ROUND(("quantity" + ${l.quantity})::numeric, 3), "updatedAt" = NOW() WHERE "id" = ${l.stockItemId} RETURNING "quantity"`;
+      if (rows[0]) {
+        await tx.stockMovement.create({
+          data: { itemId: l.stockItemId, type: "RETURN", quantity: l.quantity, balance: Number(rows[0].quantity), billId: bill.id, note: `Bill ${bill.number} cancelled`, createdById: user.id },
+        });
+      }
+      continue;
+    }
+    const units = Math.round(l.quantity);
+    if (!l.inventoryId || units <= 0) continue;
+    await tx.$executeRaw`UPDATE "ShopInventory" SET "stock" = "stock" + ${units}, "updatedAt" = NOW() WHERE "id" = ${l.inventoryId} AND "trackStock" = true`;
+  }
+  await recordBillEvents(tx, user, [
+    { shopId: bill.shopId, branchId: bill.branchId, type: "BILL_CANCELLED", billId: bill.id, billNumber: bill.number, requestId: request?.id ?? null, amount: bill.total, reason, details: { askedBy: request?.requestedByName ?? null, byOwner: true, cashier: bill.cashierName } },
+  ]);
+  await audit(actorOf(user), "bill.void", "Bill", bill.id, { before: { status: "PAID", total: bill.total }, after: { number: bill.number, reason, requestId: request?.id } }, tx);
+}
+
+/** Money given back on a day (or range), and the part taken out of the cash drawer. Khata corrections move no money. */
+export async function refundsOn(shopId: string, dates: string | { gte: string; lte: string }, branchId?: string | null) {
+  const rows = await db.billRefund.groupBy({ by: ["paymentMode"], where: { shopId, ...(branchId === undefined ? {} : { branchId }), businessDate: dates }, _sum: { amount: true } });
+  return { total: rows.reduce((s, r) => s + (r._sum.amount ?? 0), 0), cash: rows.find((r) => r.paymentMode === "CASH")?._sum.amount ?? 0 };
 }
 
 // ───────────────────────────── Day summary & close ─────────────────────────────
@@ -404,7 +512,7 @@ export async function voidBill(user: SessionUser, billId: string, reason: string
 export async function daySummary(shopId: string, date: string, branchId?: string | null) {
   if (!isDay(date)) throw badRequest("Invalid date");
   const br = branchId === undefined ? {} : { branchId };
-  const [byMode, voided, expenses, cashExpenses, closed, items, collected] = await Promise.all([
+  const [byMode, voided, expenses, cashExpenses, closed, items, collected, refunds] = await Promise.all([
     db.bill.groupBy({ by: ["paymentMode"], where: { shopId, ...br, businessDate: date, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
     db.bill.count({ where: { shopId, ...br, businessDate: date, status: "VOID" } }),
     db.shopExpense.aggregate({ where: { shopId, ...br, date, deletedAt: null }, _sum: { amount: true } }),
@@ -418,6 +526,7 @@ export async function daySummary(shopId: string, date: string, branchId?: string
       take: 10,
     }),
     khataCollected(shopId, date, branchId),
+    refundsOn(shopId, date, branchId),
   ]);
   const mode = (m: BillPayment) => byMode.find((x) => x.paymentMode === m)?._sum.total ?? 0;
   const sales = byMode.reduce((s, x) => s + (x._sum.total ?? 0), 0);
@@ -440,8 +549,11 @@ export async function daySummary(shopId: string, date: string, branchId?: string
     collectedCash: collected.cash,
     expenses: exp,
     cashExpenses: cashExp,
-    expectedCash: mode("CASH") + collected.cash - cashExp,
-    profit: sales - exp,
+    /** Given back this day (for bills of any day), and the cash part of it (out of the drawer). `sales` stays as billed. */
+    refunds: refunds.total,
+    cashRefunds: refunds.cash,
+    expectedCash: mode("CASH") + collected.cash - cashExp - refunds.cash,
+    profit: sales - refunds.total - exp,
     topItems: items.map((i) => ({ name: i.name, quantity: i._sum.quantity ?? 0, amount: i._sum.lineTotal ?? 0 })),
     closed,
   };
@@ -470,16 +582,25 @@ export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDa
     collectedCash: s.collectedCash,
     expenses: s.expenses,
     cashExpenses: s.cashExpenses,
+    refunds: s.refunds,
+    cashRefunds: s.cashRefunds,
     expectedCash: s.expectedCash,
     countedCash: input.countedCash ?? null,
     note: input.note || null,
     closedById: user.id,
     closedAt: new Date(),
   };
-  const row = await db.dayClose.upsert({
-    where: { shopId_branchKey_businessDate: { shopId: shop.id, branchKey: branchId ?? "", businessDate: input.date } },
-    create: { shopId: shop.id, branchKey: branchId ?? "", businessDate: input.date, ...data },
-    update: data,
+  const key = { shopId_branchKey_businessDate: { shopId: shop.id, branchKey: branchId ?? "", businessDate: input.date } };
+  const row = await db.$transaction(async (tx) => {
+    const before = await tx.dayClose.findUnique({ where: key });
+    // Counting again and changing the figure is recorded with both amounts.
+    if (before && before.countedCash !== data.countedCash) {
+      const diff = (c: number | null, e: number) => (c == null ? null : c - e);
+      await recordBillEvents(tx, user, [
+        { shopId: shop.id, branchId, type: "DAY_RECLOSED", reason: data.note, flagged: user.role !== "SHOP_OWNER", details: { date: input.date, before: { counted: before.countedCash, difference: diff(before.countedCash, before.expectedCash) }, after: { counted: data.countedCash, difference: diff(data.countedCash, data.expectedCash) } } },
+      ]);
+    }
+    return tx.dayClose.upsert({ where: key, create: { shopId: shop.id, branchKey: branchId ?? "", businessDate: input.date, ...data }, update: data });
   });
   await audit(actorOf(user), "billing.close_day", "Shop", shop.id, { after: { date: input.date, branch: branch.name, sales: s.sales, countedCash: input.countedCash } });
   return row;
@@ -523,7 +644,7 @@ export async function billingReport(shopId: string, from: string, to: string, br
   if (!isDay(from) || !isDay(to) || from > to) throw badRequest("Choose a valid date range");
   const range = { gte: from, lte: to };
   const br = branchId === undefined ? {} : { branchId };
-  const [days, byMode, expenses, expByCat, items, bills, collected] = await Promise.all([
+  const [days, byMode, expenses, expByCat, items, bills, collected, refundDays] = await Promise.all([
     db.bill.groupBy({
       by: ["businessDate"],
       where: { shopId, ...br, businessDate: range, status: "PAID" },
@@ -548,9 +669,12 @@ export async function billingReport(shopId: string, from: string, to: string, br
     }),
     db.bill.aggregate({ where: { shopId, ...br, businessDate: range, status: "PAID" }, _sum: { total: true, discount: true }, _count: true }),
     khataCollected(shopId, range, branchId),
+    db.billRefund.groupBy({ by: ["businessDate"], where: { shopId, ...br, businessDate: range }, _sum: { amount: true } }),
   ]);
   const expByDay = new Map(expenses.map((e) => [e.date, e._sum.amount ?? 0]));
-  const allDays = [...new Set([...days.map((d) => d.businessDate), ...expenses.map((e) => e.date)])].sort();
+  const refByDay = new Map(refundDays.map((r) => [r.businessDate, r._sum.amount ?? 0]));
+  const refunds = [...refByDay.values()].reduce((s, x) => s + x, 0);
+  const allDays = [...new Set([...days.map((d) => d.businessDate), ...expenses.map((e) => e.date), ...refByDay.keys()])].sort();
   const sales = bills._sum.total ?? 0;
   const totalExpenses = expByCat.reduce((s, e) => s + (e._sum.amount ?? 0), 0);
   return {
@@ -561,7 +685,9 @@ export async function billingReport(shopId: string, from: string, to: string, br
     discount: bills._sum.discount ?? 0,
     avgBill: bills._count ? Math.round(sales / bills._count) : 0,
     expenses: totalExpenses,
-    profit: sales - totalExpenses,
+    /** Given back to customers in the range (`sales` stays as billed; profit takes it off). */
+    refunds,
+    profit: sales - refunds - totalExpenses,
     /** Khata payments received in the range. */
     khataCollected: collected.total,
     byMode: BILL_PAYMENTS.filter((m) => m !== "CREDIT" || byMode.some((x) => x.paymentMode === m)).map((m) => ({
@@ -572,7 +698,8 @@ export async function billingReport(shopId: string, from: string, to: string, br
     days: allDays.map((d) => {
       const s = days.find((x) => x.businessDate === d);
       const e = expByDay.get(d) ?? 0;
-      return { date: d, bills: s?._count ?? 0, sales: s?._sum.total ?? 0, expenses: e, profit: (s?._sum.total ?? 0) - e };
+      const refund = refByDay.get(d) ?? 0;
+      return { date: d, bills: s?._count ?? 0, sales: s?._sum.total ?? 0, refunds: refund, expenses: e, profit: (s?._sum.total ?? 0) - refund - e };
     }),
     expenseCategories: expByCat.map((e) => ({ category: e.category, amount: e._sum.amount ?? 0 })),
     topItems: items.map((i) => ({ name: i.name, quantity: i._sum.quantity ?? 0, amount: i._sum.lineTotal ?? 0 })),
@@ -603,6 +730,9 @@ export const zBillingSettings = z.object({
     .refine((v) => /^https:\/\/res\.cloudinary\.com\//.test(v) || /^\/uploads\/shops\/[\w-]+\.\w+$/.test(v), "Upload the logo again")
     .nullable()
     .optional(),
+  /** Bill checks: ask the owner before big discounts and lowered table bills. */
+  billControls: z.boolean().optional(),
+  discountLimitBps: z.number().int().min(0).max(10_000).optional(),
 });
 
 export async function updateBillingSettings(user: SessionUser, input: z.infer<typeof zBillingSettings>) {
@@ -618,7 +748,8 @@ export async function updateBillingSettings(user: SessionUser, input: z.infer<ty
       billUpiId: input.billUpiId === undefined ? undefined : input.billUpiId || null,
     },
   });
-  await audit(actorOf(user), "billing.settings", "Shop", shop.id, { after: input });
+  const before = Object.fromEntries(Object.keys(input).map((k) => [k, shop[k as keyof typeof input]]));
+  await audit(actorOf(user), "billing.settings", "Shop", shop.id, { before, after: input });
   return { ok: true };
 }
 

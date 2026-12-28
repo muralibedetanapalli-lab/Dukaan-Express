@@ -19,6 +19,9 @@ import { cn } from "@/lib/utils";
 import type { BillingContext } from "@/server/services/billing";
 import { logoEscPos, printReceiptInBrowser, receiptEscPos, receiptLines, receiptText, toBase64, type ReceiptBill } from "@/lib/pos/receipt";
 import { upiPayLink } from "@/lib/pos/upi";
+import { flushEvents, logEvent } from "@/lib/pos/events";
+import { overDiscountLimit, removedFromOrder, type RemovedLine } from "@/lib/bill-checks";
+import type { ApprovalView } from "@/server/services/bill-control";
 import { canUseBluetooth, loadPrinter, printBytes } from "@/lib/pos/printer";
 import { billErrorText, MAX_BILL_TOTAL, MAX_ITEM_PRICE, sendBills } from "@/lib/pos/sync";
 import {
@@ -58,7 +61,10 @@ type Pay = "CASH" | "UPI" | "CARD" | "OTHER" | "CREDIT";
 type KhataCust = BillingContext["khata"][number];
 /** Khata details chosen at checkout. */
 type KhataPick = { customerId: string | null; name: string; phone: string | null; paidNow: number; paidMode: "CASH" | "UPI" };
-type Completed = { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string; khata: KhataPick | null };
+type Completed = { paymentMode: Pay; discount: number; cashReceived: number | null; customerName: string; customerPhone: string; khata: KhataPick | null; clientId: string; reason: string; approvalId: string | null; offline: boolean };
+type Controls = { on: boolean; limitBps: number };
+/** A shop's details saved on the device by an older version don't have these. */
+const NO_CONTROLS: Controls = { on: false, limitBps: 500 };
 
 const PAY: { key: Pay; label: string }[] = [
   { key: "CASH", label: "Cash" },
@@ -69,6 +75,23 @@ const PAY: { key: Pay; label: string }[] = [
 ];
 const rupeesToPaise = (s: string) => Math.round((Number(s) || 0) * 100);
 const fmtQty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
+
+const linesOfOrder = (order: TableOrderToBill, catalog: Item[]): Line[] =>
+  order.items.map((i, n) => {
+    const source = i.source === "menu" || i.source === "stock" || i.source === "inv" ? i.source : null;
+    const c = source ? catalog.find((x) => x.id === i.refId && x.source === source) : null;
+    return {
+      key: `table-${n}-${i.refId ?? i.name}`,
+      inventoryId: source ? i.refId : null,
+      source,
+      name: i.name,
+      variant: i.variant,
+      unitPrice: i.unitPrice,
+      quantity: i.quantity,
+      trackStock: c?.trackStock ?? false,
+      stock: c?.stock ?? 0,
+    };
+  });
 
 /** Counter billing. Works offline once opened: bills are saved on the device and sent when the internet is back. */
 /** A table's running order being billed here (Table management). */
@@ -94,6 +117,8 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   const [q, setQ] = useState("");
   const [cat, setCat] = useState<string | null>(null);
   const [charge, setCharge] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const controls = ctx.shop.controls ?? NO_CONTROLS;
   const [cartOpen, setCartOpen] = useState(false);
   const [discount, setDiscount] = useState("");
   const [receipt, setReceipt] = useState<ReceiptBill | null>(null);
@@ -110,24 +135,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   // Billing a table: start with its order's items (prices as ordered).
   useEffect(() => {
     if (tableError) toast.error(tableError);
-    if (!tableOrderIn) return;
-    setLines(
-      tableOrderIn.items.map((i, n) => {
-        const source = i.source === "menu" || i.source === "stock" || i.source === "inv" ? i.source : null;
-        const c = source ? initial.catalog.find((x) => x.id === i.refId && x.source === source) : null;
-        return {
-          key: `table-${n}-${i.refId ?? i.name}`,
-          inventoryId: source ? i.refId : null,
-          source,
-          name: i.name,
-          variant: i.variant,
-          unitPrice: i.unitPrice,
-          quantity: i.quantity,
-          trackStock: c?.trackStock ?? false,
-          stock: c?.stock ?? 0,
-        };
-      }),
-    );
+    if (tableOrderIn) setLines(linesOfOrder(tableOrderIn, initial.catalog));
   }, [tableOrderIn, tableError, initial.catalog]);
 
   // Remember everything needed to bill offline; pick up bills left from an earlier session.
@@ -157,6 +165,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   }, [shopId, initial]);
 
   const sync = useCallback(async () => {
+    void flushEvents(shopId);
     if (syncingRef.current) return;
     const pending = loadQueue(shopId).filter((b) => !b.error);
     if (!pending.length || !navigator.onLine) return;
@@ -165,7 +174,12 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     try {
       const r = await sendBills(
         pending.map(({ subtotal: _s, total: _t, cashierName: _c, error: _e, ...b }) => b),
-        async (bills) => (await api<{ saved: { clientId: string; id: string; number: number }[] }>("/shop/billing/bills", { body: { bills }, timeoutMs: 20_000 + bills.length * 1_000 })).saved,
+        async (bills) => {
+          const res = await api<{ saved: { clientId: string; id: string; number: number }[]; controls?: Controls }>("/shop/billing/bills", { body: { bills }, timeoutMs: 20_000 + bills.length * 1_000 });
+          const c = res.controls;
+          if (c) setCtx((cur) => (cur.shop.controls?.on === c.on && cur.shop.controls.limitBps === c.limitBps ? cur : { ...cur, shop: { ...cur.shop, controls: c } }));
+          return res.saved;
+        },
       );
       const done = new Set(r.saved.map((s) => s.clientId));
       markRecentSynced(shopId, r.saved);
@@ -177,7 +191,13 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       setQueue(left);
       setReceipt((cur) => (cur && !cur.number ? { ...cur, number: r.saved.find((s) => s.clientId === cur.localRef)?.number ?? null } : cur));
       const [why] = r.refused.values();
-      if (why) toast.error(`A bill couldn't be saved: ${billErrorText(why)}`);
+      if (why) {
+        toast.error(`A bill couldn't be saved: ${billErrorText(why)}`);
+        // The shop's rules may have changed since this screen was opened.
+        api<BillingContext>("/shop/billing/context")
+          .then((c) => (setCtx(c), saveContext(c.shop.id, c)))
+          .catch(() => {});
+      }
       // Not allowed to bill any more (login or plan changed): the bills stay here, but say why they aren't going.
       if ((r.error as { status?: number } | null)?.status === 403) toast.error(errorMessage(r.error), { id: "bill-sync" });
     } finally {
@@ -309,6 +329,13 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     setDiscount(h.discount);
   }
   // ── Bills the server refused: correct them, try again, or remove them. ──
+  const forEvent = (ls: { name: string; quantity: number; unitPrice: number }[]) => ls.map(({ name, quantity, unitPrice }) => ({ name, quantity, unitPrice }));
+  const valueOf = (ls: { quantity: number; unitPrice: number }[]) => ls.reduce((s, l) => s + Math.round(l.unitPrice * l.quantity), 0);
+  /** Removed for good: the owner gets a note of it. */
+  function removeFailed(b: QueuedBill) {
+    logEvent(shopId, { type: "BILL_DROPPED", branchId: b.branchId, billRef: null, tableOrderId: b.tableOrderId, amount: b.total, items: forEvent(b.items), note: billErrorText(b.error ?? "").slice(0, 200) });
+    dropFailed(b.clientId);
+  }
   function dropFailed(id: string) {
     const rest = loadQueue(shopId).filter((b) => b.clientId !== id);
     saveQueue(shopId, rest);
@@ -347,7 +374,14 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     setFailedOpen(false);
     setCartOpen(true);
   }
+  function clearBill() {
+    if (lines.length && !tableOrder) logEvent(shopId, { type: "CART_CLEARED", branchId: ctx.branch?.id ?? null, amount: subtotal, items: forEvent(lines) });
+    setLines([]);
+    setDiscount("");
+  }
   function dropHeld(id: string) {
+    const h = held.find((x) => x.id === id);
+    if (h) logEvent(shopId, { type: "HELD_REMOVED", branchId: ctx.branch?.id ?? null, amount: valueOf(h.lines), items: forEvent(h.lines), note: h.label.slice(0, 200) });
     const rest = held.filter((x) => x.id !== id);
     setHeld(rest);
     saveHeld(tokenKey, rest);
@@ -369,11 +403,36 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     }
   }
 
+  /** Checkout. For a table, look at its order again first: it may be billed already, or have new items. */
+  async function openCharge() {
+    if (tableOrder && navigator.onLine) {
+      setChecking(true);
+      try {
+        const now = await api<TableOrderToBill>(`/shop/tables/orders/${tableOrder.id}/bill`, { timeoutMs: 8_000 });
+        if (JSON.stringify(now.items) !== JSON.stringify(tableOrder.items)) {
+          setTableOrder(now);
+          setLines(linesOfOrder(now, ctx.catalog));
+          // Wide screens show the bill beside the menu already.
+          if (!window.matchMedia("(min-width: 1024px)").matches) setCartOpen(true);
+          toast.warning(`${now.tableName}'s order changed. The bill now has its latest items: check it and tap Checkout again.`);
+          return;
+        }
+      } catch (e) {
+        if ((e as { status?: number }).status === 409) return void toast.error(`${tableOrder.tableName}: ${errorMessage(e)}`);
+        // No connection: carry on, the server checks when the bill syncs.
+      } finally {
+        setChecking(false);
+      }
+    }
+    setDialogKey((k) => k + 1);
+    setCharge(true);
+  }
+
   async function complete(p: Completed) {
     const today = istToday();
     const token = ctx.shop.tokensEnabled ? nextToken(tokenKey, today, ctx.today === today ? ctx.lastToken : 0) : null;
     const bill: QueuedBill = {
-      clientId: newClientId(),
+      clientId: p.clientId,
       ...(ctx.branch ? { branchId: ctx.branch.id } : {}),
       billedAt: new Date().toISOString(),
       token,
@@ -396,6 +455,10 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       total: subtotal - p.discount,
       cashierName: ctx.cashier.name,
       ...(tableOrder ? { tableOrderId: tableOrder.id } : {}),
+      ...(p.reason ? { adjustReason: p.reason } : {}),
+      ...(p.approvalId ? { approvalId: p.approvalId } : {}),
+      // "false" asks the server to hold this bill to the shop's rules, so only say it when this screen applied them.
+      ...(p.offline ? { offline: true } : controls.on ? { offline: false } : {}),
     };
     const nextQueue = [...loadQueue(shopId), bill];
     saveQueue(shopId, nextQueue);
@@ -452,7 +515,15 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     if (printer.autoPrint && printer.address && canUseBluetooth()) void print(r);
   }
 
-  async function print(r: ReceiptBill) {
+  /** The first print of a bill is its original; any more are recorded and marked as copies. */
+  const printedRef = useRef<string | null>(null);
+  async function print(bill: ReceiptBill) {
+    const again = printedRef.current === bill.localRef;
+    const r = again ? { ...bill, copy: true } : bill;
+    const printed = () => {
+      if (again) logEvent(shopId, { type: "REPRINT", branchId: ctx.branch?.id ?? null, billRef: bill.localRef, amount: bill.total });
+      printedRef.current = bill.localRef;
+    };
     const printer = loadPrinter();
     const width = printer.width === 80 ? 48 : 32;
     const shopR = { name: ctx.shop.name, address: ctx.shop.address, phone: ctx.shop.phone, gstin: ctx.shop.gstin, footer: ctx.shop.footer, nonGst: ctx.shop.nonGst };
@@ -461,6 +532,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       try {
         const logo = await logoEscPos(ctx.shop.logoUrl, printer.width);
         await printBytes(printer.address, toBase64(receiptEscPos(body, logo)));
+        printed();
         toast.success("Printed");
       } catch (e) {
         toast.error(`Printer: ${errorMessage(e)}. Check it's on and paired.`);
@@ -469,6 +541,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     }
     if (canUseBluetooth() && !printer.address) toast.message("Choose your Bluetooth printer in Printer & settings. Opening the phone's print screen instead.");
     printReceiptInBrowser(body, printer.width, ctx.shop.logoUrl);
+    printed();
   }
 
   function share(r: ReceiptBill) {
@@ -490,8 +563,9 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       onQty={setQty}
       discount={discount}
       onDiscount={setDiscount}
-      onClear={() => (setLines([]), setDiscount(""))}
-      onCharge={() => (setDialogKey((k) => k + 1), setCharge(true))}
+      onClear={clearBill}
+      onCharge={() => void openCharge()}
+      checking={checking}
       onCustom={() => (setDialogKey((k) => k + 1), setCustom(true))}
       onHold={() => void holdCurrent()}
       onEditLoose={editLoose}
@@ -559,7 +633,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
               </button>
               <button
                 type="button"
-                onClick={() => confirm("Remove this bill on hold?") && dropHeld(h.id)}
+                onClick={() => confirm("Remove this bill on hold? The shop owner will see that it was removed.") && dropHeld(h.id)}
                 className="px-2 py-1 text-muted-foreground hover:bg-muted hover:text-red-600"
                 aria-label="Remove bill on hold"
               >
@@ -749,6 +823,10 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
         open={charge}
         onOpenChange={setCharge}
         subtotal={subtotal}
+        lines={lines}
+        controls={controls}
+        online={online}
+        tableOrder={tableOrder}
         initialDiscount={discount}
         onComplete={complete}
         upiId={ctx.shop.upiId ?? null}
@@ -772,7 +850,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
         onOpenChange={setFailedOpen}
         onReopen={reopenFailed}
         onRetry={retryFailed}
-        onRemove={dropFailed}
+        onRemove={removeFailed}
       />
       <CustomItemDialog
         key={`i${dialogKey}`}
@@ -793,7 +871,7 @@ function FailedBillsDialog(p: {
   onOpenChange: (o: boolean) => void;
   onReopen: (b: QueuedBill) => void;
   onRetry: (id: string) => void;
-  onRemove: (id: string) => void;
+  onRemove: (b: QueuedBill) => void;
 }) {
   return (
     <Dialog open={p.open} onOpenChange={p.onOpenChange}>
@@ -837,7 +915,7 @@ function FailedBillsDialog(p: {
                   size="sm"
                   variant="ghost"
                   className="text-red-600"
-                  onClick={() => confirm(`Remove this bill of ${formatINR(b.total)}? It was never saved, so it can't be brought back.`) && p.onRemove(b.clientId)}
+                  onClick={() => confirm(`Remove this bill of ${formatINR(b.total)}? It was never saved, so it can't be brought back. The shop owner will see that it was removed.`) && p.onRemove(b)}
                 >
                   <Trash2 className="size-4" /> Remove
                 </Button>
@@ -859,6 +937,8 @@ function CartPanel(p: {
   onQty: (key: string, q: number) => void;
   onClear: () => void;
   onCharge: () => void;
+  /** Looking at the table's order before checkout. */
+  checking: boolean;
   onCustom: () => void;
   onHold: () => void;
   onEditLoose: (l: Line) => void;
@@ -956,8 +1036,8 @@ function CartPanel(p: {
           <span className="font-bold">Total</span>
           <span className="text-2xl font-bold text-primary tabular-nums">{formatINR(total)}</span>
         </p>
-        <Button size="lg" className="h-12 w-full text-base" disabled={!p.lines.length} onClick={p.onCharge}>
-          Checkout · {formatINR(total)}
+        <Button size="lg" className="h-12 w-full text-base" disabled={!p.lines.length || p.checking} onClick={p.onCharge}>
+          {p.checking && <Loader2 className="size-4 animate-spin" />} Checkout · {formatINR(total)}
         </Button>
       </div>
     </Card>
@@ -968,6 +1048,10 @@ function ChargeDialog({
   open,
   onOpenChange,
   subtotal,
+  lines,
+  controls,
+  online,
+  tableOrder,
   initialDiscount,
   onComplete,
   upiId,
@@ -978,6 +1062,10 @@ function ChargeDialog({
   open: boolean;
   onOpenChange: (o: boolean) => void;
   subtotal: number;
+  lines: Line[];
+  controls: Controls;
+  online: boolean;
+  tableOrder: TableOrderToBill | null;
   initialDiscount: string;
   onComplete: (p: Completed) => void;
   upiId: string | null;
@@ -997,12 +1085,30 @@ function ChargeDialog({
   const total = subtotal - d;
   const received = rupeesToPaise(cash);
   const change = received - total;
+  // Taking money off: a reason, and the owner's approval when it's more than staff may give.
+  const [billId] = useState(newClientId);
+  const [reason, setReason] = useState("");
+  const [asked, setAsked] = useState<(ApprovalView & { discount: number }) | null>(null);
+  const [cantReach, setCantReach] = useState(false);
+  const removed = tableOrder ? removedFromOrder(tableOrder.items, lines) : [];
+  const lowers = d > 0 || removed.length > 0;
+  const needsOwner = controls.on && !isOwner && (removed.length > 0 || overDiscountLimit(subtotal, d, controls.limitBps));
+  // An approval is for the discount it was asked for.
+  const ask = asked && asked.discount === d ? asked : null;
+  const approved = ask?.status === "APPROVED";
+  const offline = !online || cantReach;
+  const mustAsk = needsOwner && !approved && !offline;
+  const reasonMissing = controls.on && lowers && reason.trim().length < 3;
+  function close() {
+    if (asked?.status === "PENDING") void api(`/shop/billing/approvals/${asked.id}`, { method: "PATCH", body: { action: "withdraw" } }).catch(() => {});
+    onOpenChange(false);
+  }
   const quick = [...new Set([total, Math.ceil(total / 5000) * 5000, Math.ceil(total / 10000) * 10000, Math.ceil(total / 50000) * 50000])]
     .filter((x) => x >= total)
     .slice(0, 4);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => (o ? onOpenChange(true) : close())}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Collect {formatINR(total)}</DialogTitle>
@@ -1099,10 +1205,28 @@ function ChargeDialog({
             </>
           )}
         </div>
+        {lowers && (
+          <ApprovalBox
+            removed={removed}
+            tableName={tableOrder?.tableName ?? null}
+            required={controls.on}
+            needsOwner={needsOwner}
+            limitBps={controls.limitBps}
+            offline={offline}
+            reason={reason}
+            setReason={setReason}
+            ask={ask}
+            request={{ billClientId: billId, tableOrderId: tableOrder?.id ?? null, discount: d, items: lines.map((l) => ({ name: l.name, variant: l.variant, quantity: l.quantity, unitPrice: l.unitPrice })) }}
+            onAnswer={(a) => setAsked(a && { ...a, discount: d })}
+            onCantReach={() => setCantReach(true)}
+          />
+        )}
         <Button
           size="lg"
           className="text-base"
           disabled={
+            mustAsk ||
+            reasonMissing ||
             (mode === "CASH" && received > 0 && change < 0) ||
             (mode === "CREDIT" && (!cust || rupeesToPaise(paidNow) > total || (!!cust.phone && !/^[6-9]\d{9}$/.test(cust.phone))))
           }
@@ -1113,6 +1237,10 @@ function ChargeDialog({
               cashReceived: mode === "CASH" ? received || total : null,
               customerName: name.trim(),
               customerPhone: phone,
+              clientId: billId,
+              reason: lowers ? reason.trim() : "",
+              approvalId: approved ? ask.id : null,
+              offline,
               khata:
                 mode === "CREDIT" && cust
                   ? { customerId: cust.id || null, name: cust.name.trim(), phone: cust.phone || null, paidNow: Math.min(rupeesToPaise(paidNow), total), paidMode }
@@ -1124,6 +1252,115 @@ function ChargeDialog({
         </Button>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Money coming off a bill: why, and the owner's yes when it's above what staff may give. */
+function ApprovalBox({
+  removed,
+  tableName,
+  required,
+  needsOwner,
+  limitBps,
+  offline,
+  reason,
+  setReason,
+  ask,
+  request,
+  onAnswer,
+  onCantReach,
+}: {
+  removed: RemovedLine[];
+  tableName: string | null;
+  required: boolean;
+  needsOwner: boolean;
+  limitBps: number;
+  offline: boolean;
+  reason: string;
+  setReason: (v: string) => void;
+  ask: ApprovalView | null;
+  request: { billClientId: string; tableOrderId: string | null; discount: number; items: { name: string; variant: string | null; quantity: number; unitPrice: number }[] };
+  onAnswer: (a: ApprovalView | null) => void;
+  onCantReach: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const pendingId = ask?.status === "PENDING" ? ask.id : null;
+  const answer = useRef(onAnswer);
+  useEffect(() => {
+    answer.current = onAnswer;
+  });
+  // Waiting at the counter: look for the owner's answer every few seconds.
+  useEffect(() => {
+    if (!pendingId) return;
+    const t = setInterval(() => {
+      api<ApprovalView>(`/shop/billing/approvals/${pendingId}`, { timeoutMs: 8_000 })
+        .then((a) => a.status !== "PENDING" && answer.current(a))
+        .catch(() => {});
+    }, 4_000);
+    return () => clearInterval(t);
+  }, [pendingId]);
+
+  async function send() {
+    setBusy(true);
+    try {
+      onAnswer(await api<ApprovalView>("/shop/billing/approvals", { body: { ...request, reason: reason.trim(), clientRef: newClientId() }, timeoutMs: 15_000 }));
+    } catch (e) {
+      // The server answered no: say why. No answer at all: let the bill through, marked for the owner.
+      if ((e as { status?: number }).status && (e as { status: number }).status < 500) toast.error(errorMessage(e));
+      else onCantReach();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-800 dark:bg-amber-950/40">
+      {removed.length > 0 && (
+        <div>
+          <p className="font-semibold">
+            This bill is below {tableName}&apos;s order by {formatINR(removed.reduce((s, r) => s + r.amount, 0))}
+          </p>
+          <ul className="text-xs text-muted-foreground">
+            {removed.map((r) => (
+              <li key={`${r.name}${r.variant}`}>
+                {r.name}: ordered {fmtQty(r.ordered)}, on the bill {fmtQty(r.billed)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="space-y-1">
+        <Label htmlFor="why" className="text-xs">
+          {removed.length > 0 ? "Why is it lower?" : "Why the discount?"} {required ? "" : "(optional)"}
+        </Label>
+        <Input id="why" value={reason} onChange={(e) => setReason(e.target.value.slice(0, 200))} placeholder={removed.length > 0 ? "e.g. dish was sent back" : "e.g. regular customer"} disabled={!!pendingId || ask?.status === "APPROVED"} />
+      </div>
+      {needsOwner &&
+        (offline ? (
+          <p className="font-medium text-amber-900 dark:text-amber-200">The owner can&apos;t be asked without internet. You can complete the bill; it will be marked for the owner to check.</p>
+        ) : pendingId ? (
+          <p className="flex items-center gap-2 font-medium" role="status">
+            <Loader2 className="size-4 shrink-0 animate-spin" /> Waiting for the owner. They can approve in Billing → Bill checks.
+          </p>
+        ) : ask?.status === "APPROVED" ? (
+          <p className="font-semibold text-emerald-700 dark:text-emerald-300" role="status">
+            Approved by {ask.decidedByName ?? "the owner"}. Complete the bill now.
+          </p>
+        ) : (
+          <>
+            <p role="status">
+              {ask?.status === "REJECTED"
+                ? `The owner declined${ask.decisionNote ? `: ${ask.decisionNote}` : "."}`
+                : removed.length > 0
+                  ? "The owner needs to approve this."
+                  : `Above ${limitBps / 100}%, the owner needs to approve.`}
+            </p>
+            <Button type="button" size="sm" onClick={send} disabled={busy || reason.trim().length < 3}>
+              {busy && <Loader2 className="size-4 animate-spin" />} {ask?.status === "REJECTED" ? "Ask again" : "Ask the owner"}
+            </Button>
+          </>
+        ))}
+    </div>
   );
 }
 

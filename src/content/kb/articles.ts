@@ -8,6 +8,62 @@ import { PARTNER_MANUAL } from "./partner-manual";
 export type KbAudience = "owner" | "staff" | "dealer";
 export type KbArticle = { slug: string; title: string; summary: string; group: string; for: KbAudience[]; minutes: number; body: string; download?: { href: string; label: string } };
 
+const billChecks = `
+**Bill checks** shows the owner every time money came off a bill, and lets them decide first when it matters.
+
+## Turn on approvals (owner)
+
+1. Open **Billing → Bill checks**.
+2. Under **Approval rules**, switch on **Staff must ask you first**.
+3. Set the discount staff can give on their own. It starts at **5%**.
+4. Tap **Save**.
+
+With it on, staff need your approval for:
+
+- a discount above the limit;
+- a table's bill that is below what the table ordered.
+
+Every discount also needs a reason. With it off, nothing is stopped, but everything is still recorded.
+
+## Asking the owner (staff)
+
+1. At checkout, enter the discount and the reason.
+2. Tap **Ask the owner**. Keep the screen open while you wait.
+3. When it says **Approved**, tap **Complete bill**.
+
+The approval works for that one bill only. If the bill changes, ask again.
+
+> **No internet?** The bill goes through and is marked for the owner to check.
+
+## Approving (owner)
+
+You get a notification. Open **Bill checks**, look at the request under **Waiting for you**, and tap **Approve** or **Decline**. You can add a note.
+
+## Refund or cancel a bill
+
+1. Open **Billing → Bills** and tap the bill.
+2. Tap **Refund** (staff see **Ask for a refund**).
+3. Choose the items, or enter an amount.
+4. Choose how the money goes back, give a reason and confirm.
+
+The bill itself never changes. You see what was billed at first, the refund, and the new total. Cash refunds come off the cash that should be in the drawer when you [close the day](kb:close-day-and-reports). For a bill on khata, the amount comes off what the customer owes.
+
+Use **Cancel bill** only when the whole bill was a mistake.
+
+## What is recorded
+
+- Discounts, refunds and cancelled bills
+- Items removed from a table's order, and kitchen items cancelled with the reason
+- Bills on hold that were removed, and bills cleared before saving
+- Bills printed again (the paper says **DUPLICATE COPY**)
+- Trying to bill the same table twice
+- A day's cash count that was changed later
+
+Items marked **To check** are worth a look. They don't mean someone did something wrong. Tap **Checked** when you have looked.
+
+Nobody can edit or delete these records, including the owner.
+`;
+
 const startBillingFree = `
 Any shop or restaurant can start billing on Dukaan Express on their own, in a few minutes. Start on the **Free plan** and upgrade to **Standard** or **Pro** whenever you need more.
 
@@ -294,6 +350,7 @@ At the counter, open the table and tap **Bill**. The billing screen opens with t
 export const KB_ARTICLES: KbArticle[] = [
   { slug: "start-billing-free", title: "Sign up your organization", summary: "Sign up yourself, then choose Free, Standard or Pro.", group: "Getting started", for: ["owner", "dealer"], minutes: 2, body: startBillingFree },
   { slug: "counter-billing", title: "Counter billing", summary: "Make bills, UPI QR, weights, hold bills, offline billing and receipts.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 4, body: counterBilling },
+  { slug: "bill-checks", title: "Bill checks: approvals, refunds and what staff changed", summary: "Approve big discounts, refund a bill, and see removed items, cancelled bills and reprints.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 4, body: billChecks },
   { slug: "khata", title: "Khata (customer credit)", summary: "Customers who buy now and pay later: bills, payments, statements, reminders.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 3, body: khata },
   { slug: "close-day-and-reports", title: "Close day and reports", summary: "Count the cash, record expenses, and download reports as Excel or PDF.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: closeDay },
   { slug: "printer", title: "Bluetooth bill printer", summary: "Pair the printer, test it, and set the logo, tokens and UPI QR.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: printer },

@@ -29,6 +29,8 @@ type S = {
   collectedCash: number;
   expenses: number;
   cashExpenses: number;
+  refunds: number;
+  cashRefunds: number;
   expectedCash: number;
   profit: number;
   topItems: { name: string; quantity: number; amount: number }[];
@@ -67,8 +69,9 @@ export function DayClient({ s, today, shopId, branchName }: { s: S; today: strin
     ["UPI", s.upi, ""],
     ["Card / other", s.card + s.other, ""],
     ...(s.credit || s.collected ? ([["On khata", s.credit, ""], ["Khata received", s.collected, ""]] as const) : []),
+    ...(s.refunds ? ([["Refunds", s.refunds, ""]] as const) : []),
     ["Expenses", s.expenses, ""],
-    ["Profit (sales − expenses)", s.profit, s.profit >= 0 ? "success" : "danger"],
+    [s.refunds ? "Profit (sales − refunds − expenses)" : "Profit (sales − expenses)", s.profit, s.profit >= 0 ? "success" : "danger"],
   ] as const;
 
   return (
@@ -126,6 +129,12 @@ export function DayClient({ s, today, shopId, branchName }: { s: S; today: strin
               <span>Cash expenses</span>
               <span className="tabular-nums">−{formatINR(s.cashExpenses)}</span>
             </p>
+            {s.cashRefunds > 0 && (
+              <p className="flex justify-between">
+                <span>Cash refunds</span>
+                <span className="tabular-nums">−{formatINR(s.cashRefunds)}</span>
+              </p>
+            )}
             <p className="flex justify-between border-t pt-1 font-bold">
               <span>Cash that should be in the drawer</span>
               <span className="tabular-nums">{formatINR(s.expectedCash)}</span>
