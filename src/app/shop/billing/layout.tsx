@@ -36,6 +36,8 @@ export default async function BillingLayout({ children }: { children: React.Reac
         ownMenu={shop.mode === "BILLING" && shop.billingStyle === "MENU"}
         transfers={(await branchesOf(shop)).length > 1 && shop.moduleInventory && !(user.role === "CASHIER" && user.staffCanStock)}
         accounts={shop.moduleAccounts}
+        manager={user.role === "CASHIER" && user.staffCanManage}
+        shifts={shop.cashShifts}
       />
       {children}
     </div>

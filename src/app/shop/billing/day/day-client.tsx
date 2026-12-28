@@ -13,6 +13,9 @@ import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { loadQueue } from "@/lib/pos/store";
+import type { ShiftListRow } from "@/server/services/shifts";
+import { DifferenceText } from "../shift/shift-dialogs";
+import { ShiftRows } from "../shift/shift-rows";
 
 type S = {
   date: string;
@@ -37,7 +40,8 @@ type S = {
   closed: { countedCash: number | null; expectedCash: number; sales: number; closedAt: string; note: string | null } | null;
 };
 
-export function DayClient({ s, today, shopId, branchName }: { s: S; today: string; shopId: string; branchName: string | null }) {
+/** `shifts` and `drawers`: the day's cash shifts and how they came out together, or null when the shop doesn't use them. */
+export function DayClient({ s, today, shopId, branchName, shifts, drawers }: { s: S; today: string; shopId: string; branchName: string | null; shifts: ShiftListRow[] | null; drawers: { counted: number; difference: number; open: string[] } | null }) {
   const router = useRouter();
   const [counted, setCounted] = useState(s.closed?.countedCash != null ? String(s.closed.countedCash / 100) : "");
   const [note, setNote] = useState(s.closed?.note ?? "");
@@ -136,27 +140,41 @@ export function DayClient({ s, today, shopId, branchName }: { s: S; today: strin
               </p>
             )}
             <p className="flex justify-between border-t pt-1 font-bold">
-              <span>Cash that should be in the drawer</span>
+              <span>{drawers ? "Cash the day brought in" : "Cash that should be in the drawer"}</span>
               <span className="tabular-nums">{formatINR(s.expectedCash)}</span>
             </p>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="counted">Cash counted in the drawer (₹)</Label>
-            <Input
-              id="counted"
-              value={counted}
-              onChange={(e) => setCounted(e.target.value.replace(/[^\d.]/g, ""))}
-              inputMode="decimal"
-              placeholder={String(s.expectedCash / 100)}
-            />
-            {diff != null && (
-              <p className={cn("text-sm font-semibold", diff === 0 ? "text-emerald-600" : diff > 0 ? "text-sky-700" : "text-red-600")}>
-                {diff === 0 ? "Matches" : diff > 0 ? `${formatINR(diff)} extra` : `${formatINR(-diff)} short`}
-              </p>
-            )}
-          </div>
+          {drawers ? (
+            <p className="text-sm">
+              {drawers.open.length > 0 ? (
+                <span className="text-amber-700 dark:text-amber-400">Close {drawers.open.join(" and ")}&apos;s shift first.</span>
+              ) : drawers.counted ? (
+                <>
+                  {drawers.counted} drawer{drawers.counted === 1 ? "" : "s"} counted: <DifferenceText d={drawers.difference} />
+                </>
+              ) : (
+                <span className="text-muted-foreground">No drawer was counted on this day.</span>
+              )}
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor="counted">Cash counted in the drawer (₹)</Label>
+              <Input
+                id="counted"
+                value={counted}
+                onChange={(e) => setCounted(e.target.value.replace(/[^\d.]/g, ""))}
+                inputMode="decimal"
+                placeholder={String(s.expectedCash / 100)}
+              />
+              {diff != null && (
+                <p className={cn("text-sm font-semibold", diff === 0 ? "text-emerald-600" : diff > 0 ? "text-sky-700" : "text-red-600")}>
+                  {diff === 0 ? "Matches" : diff > 0 ? `${formatINR(diff)} extra` : `${formatINR(-diff)} short`}
+                </p>
+              )}
+            </div>
+          )}
           <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" rows={2} maxLength={300} />
-          <Button onClick={close} disabled={busy || s.date > today}>
+          <Button onClick={close} disabled={busy || s.date > today || !!drawers?.open.length}>
             {busy && <Loader2 className="size-4 animate-spin" />} {s.closed ? "Update day close" : "Close day"}
           </Button>
           {s.closed && (
@@ -166,6 +184,12 @@ export function DayClient({ s, today, shopId, branchName }: { s: S; today: strin
             </p>
           )}
         </Card>
+        {shifts && (
+          <Card className="gap-1 p-4">
+            <p className="font-semibold">Shifts</p>
+            {shifts.length === 0 ? <p className="text-sm text-muted-foreground">No shifts closed on this day.</p> : <ShiftRows shifts={shifts} />}
+          </Card>
+        )}
         <Card className="gap-2 p-4">
           <p className="font-semibold">Top items</p>
           {s.topItems.length === 0 ? (

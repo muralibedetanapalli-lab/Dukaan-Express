@@ -3,6 +3,7 @@ import { ChevronDown, Download, FileDown, FileSpreadsheet, FileText } from "luci
 import { getSessionUser } from "@/server/auth/session";
 import { billingReport, istDate, istDaysAgo } from "@/server/services/billing";
 import { billingScope } from "@/server/services/branches";
+import { canManage, isOwner } from "@/server/services/staff-access";
 import { LOCKED_COPY, LockedModule } from "../../locked-module";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,10 +20,10 @@ const isDay = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; branch?: string }> }) {
   const sp = await searchParams;
   const user = (await getSessionUser())!;
-  if (user.role !== "SHOP_OWNER") redirect("/shop/billing");
+  if (!canManage(user)) redirect("/shop/billing");
   const { shop, branch, branches } = await billingScope(user);
   if (!shop.moduleAccounts) return <LockedModule {...LOCKED_COPY.accounts} />;
-  const multi = branches.length > 1;
+  const multi = branches.length > 1 && isOwner(user); // a manager sees their own outlet
   const all = multi && sp.branch === "all";
   const to = isDay(sp.to) ? sp.to! : istDate();
   const from = isDay(sp.from) ? sp.from! : istDaysAgo(6);

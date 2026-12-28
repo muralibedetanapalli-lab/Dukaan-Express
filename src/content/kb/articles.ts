@@ -9,35 +9,43 @@ export type KbAudience = "owner" | "staff" | "dealer";
 export type KbArticle = { slug: string; title: string; summary: string; group: string; for: KbAudience[]; minutes: number; body: string; download?: { href: string; label: string } };
 
 const billChecks = `
-**Bill checks** shows the owner every time money came off a bill, and lets them decide first when it matters.
+**Bill checks** shows the owner (and the outlet's manager) every time money came off a bill, and lets them decide first when it matters.
 
 ## Turn on approvals (owner)
 
 1. Open **Billing → Bill checks**.
-2. Under **Approval rules**, switch on **Staff must ask you first**.
+2. Under **Rules**, switch on **Staff must ask first**.
 3. Set the discount staff can give on their own. It starts at **5%**.
 4. Tap **Save**.
 
-With it on, staff need your approval for:
+With it on, staff need approval for:
 
 - a discount above the limit;
 - a table's bill that is below what the table ordered.
 
 Every discount also needs a reason. With it off, nothing is stopped, but everything is still recorded.
 
-## Asking the owner (staff)
+## Asking for approval (staff)
 
 1. At checkout, enter the discount and the reason.
-2. Tap **Ask the owner**. Keep the screen open while you wait.
+2. Tap **Ask for approval**. Keep the screen open while you wait.
 3. When it says **Approved**, tap **Complete bill**.
 
 The approval works for that one bill only. If the bill changes, ask again.
 
 > **No internet?** The bill goes through and is marked for the owner to check.
 
-## Approving (owner)
+## Approving (owner or manager)
 
-You get a notification. Open **Bill checks**, look at the request under **Waiting for you**, and tap **Approve** or **Decline**. You can add a note.
+You get a notification. Open **Bill checks**, look at the request under **Waiting for an answer**, and tap **Approve** or **Decline**. You can add a note.
+
+A **manager** can approve for their own outlet, up to **Most a manager can approve off one bill** (it starts at ₹500). Refunds already given on that bill count towards it. A manager can't approve what they asked for themselves. Everything else waits for the owner.
+
+## Alerts
+
+Switch on **Alerts** under **Rules** to get a notification when something is unusual: a lot of discounts, items taken off, refunds, the same bill printed again and again, cash short at the end of a shift, and more. Set each figure to suit your shop, or empty it to switch that alert off.
+
+Alerts show at the top of **Bill checks** until someone taps **Checked**. An alert is a reason to look. It doesn't mean someone did something wrong.
 
 ## Refund or cancel a bill
 
@@ -198,6 +206,23 @@ At the end of each day, open **Billing → Close day**.
 
 Each outlet closes its own day.
 
+## Cash shifts
+
+With more than one person at the counter, shifts show whose drawer the cash was in. The owner switches on **Cash shifts** in **Billing → Bill checks → Rules**.
+
+**Staff**
+
+1. Open **Billing → Shift**, tap **Open shift** and enter the cash already in the drawer. Billing needs an open shift.
+2. Use **Put cash in** and **Take cash out** for change from the bank or cash given to the owner.
+3. At the end, tap **Count cash and close** and enter what you counted.
+4. If it doesn't match, the app shows the difference. Count again, or write what happened.
+
+**Manager or owner**
+
+Closed shifts show in **Bill checks** and **Close day** with what the drawer should have held. Look at each one and tap **Checked**. If someone left without closing, tap **Close it** and count the drawer for them. With shifts on, a manager or the owner closes the day once every shift is closed. There is no second count: the day shows how the drawers came out together.
+
+> **No internet?** Bills still go through, and count in the shift they were made in. A shift needs internet to open and close.
+
 ## Expenses
 
 Staff record money spent from the counter (milk, gas, cleaning) in **Billing → Expenses**. Owners see and add expenses in **Accounts**. Expenses need the **Standard** or **Pro** plan.
@@ -231,6 +256,7 @@ In **Billing → Staff logins** the owner adds a login for each person. Each log
 | **Billing only** | Counter staff | See the menu and bill, today's bills, khata, close day. No inventory, no menu changes |
 | **Inventory & transfers** | A central kitchen or store | Add stock, record use and wastage, count stock, send stock to outlets. No billing |
 | **Billing + inventory** | A small outlet run by one person | Both |
+| **Manager** | The person in charge of an outlet | Both, and approve refunds and discounts up to your limit, check shifts and alerts, and see this outlet's reports |
 
 Staff sign in at the same **Staff login** with their email and password, and land on the right screen. The owner can change a login's outlet or access at any time from the same list, reset its password, or switch it off.
 

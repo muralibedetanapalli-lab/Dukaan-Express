@@ -15,10 +15,11 @@ import { Switch } from "@/components/ui/switch";
 import { EmptyState } from "@/components/shared/misc";
 import { api, errorMessage } from "@/lib/api-client";
 
-type Access = "BILLING" | "STOCK" | "BOTH" | "WAITER" | "KITCHEN";
+type Access = "BILLING" | "STOCK" | "BOTH" | "WAITER" | "KITCHEN" | "MANAGER";
 type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null; branch: string; branchName: string; access: Access };
 
 const ACCESS: { value: Access; label: string; hint: string }[] = [
+  { value: "MANAGER", label: "Manager", hint: "Runs the outlet: billing and inventory, approves refunds and discounts up to your limit (never their own), checks shifts, and sees this outlet's bill checks and reports." },
   { value: "BILLING", label: "Billing only", hint: "Bills from the menu, today's bills, khata, close day." },
   { value: "STOCK", label: "Inventory & transfers", hint: "For a central kitchen or store: stock in, use, and send to outlets. No billing." },
   { value: "BOTH", label: "Billing + inventory", hint: "Both of the above at their outlet." },

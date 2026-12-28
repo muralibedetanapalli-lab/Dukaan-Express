@@ -2,6 +2,7 @@ import { z } from "zod";
 import { requireModule } from "@/server/services/plan";
 import { api } from "@/server/http";
 import { billingReport } from "@/server/services/billing";
+import { isOwner, requireManager } from "@/server/services/staff-access";
 import { audit } from "@/server/services/audit";
 import { billingScope } from "@/server/services/branches";
 import { BOLD, toPdf, toXlsx, type Table } from "@/server/services/reports";
@@ -62,15 +63,16 @@ function reportTables(r: Report, byBranch: { name: string; r: Report }[]): Table
 /** Sales, expenses and P&L for a date range; `format=csv|xlsx|pdf` downloads it. */
 export const GET = api(
   {
-    roles: ["SHOP_OWNER"],
+    roles: ["SHOP_OWNER", "CASHIER"],
     raw: true,
     query: z.object({ from: z.string(), to: z.string(), branch: z.string().max(40).optional(), format: z.enum(["json", "csv", "xlsx", "pdf"]).default("json") }),
   },
   async ({ user, query }) => {
+    requireManager(user);
     // The current branch, or every branch together with branch=all.
     const { shop, branch, branches, branchId } = await billingScope(user);
     requireModule(shop, "accounts");
-    const all = query.branch === "all";
+    const all = query.branch === "all" && isOwner(user);
     const r = await billingReport(shop.id, query.from, query.to, all ? undefined : branchId);
     if (query.format === "json") return Response.json({ data: r });
     await audit({ id: user.id, role: user.role }, "billing.report_download", "Shop", shop.id, { after: { from: r.from, to: r.to, format: query.format, allBranches: all } });

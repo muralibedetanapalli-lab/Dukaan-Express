@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/server/auth/session";
 import { BILL_EVENTS } from "@/lib/bill-checks";
+import { canManage } from "@/server/services/staff-access";
 import { billChecks } from "@/server/services/bill-control";
 import { istDate, istDaysAgo } from "@/server/services/billing";
 import { ReportRange } from "../reports/report-range";
@@ -14,7 +15,7 @@ const isDay = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
 export default async function ChecksPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; branch?: string; staff?: string; type?: string; show?: string }> }) {
   const sp = await searchParams;
   const user = (await getSessionUser())!;
-  if (user.role !== "SHOP_OWNER") redirect("/shop/billing");
+  if (!canManage(user)) redirect("/shop/billing");
   const to = isDay(sp.to) ? sp.to! : istDate();
   const from = isDay(sp.from) && sp.from! <= to ? sp.from! : isDay(sp.from) ? to : istDaysAgo(6);
   const all = sp.branch === "all";

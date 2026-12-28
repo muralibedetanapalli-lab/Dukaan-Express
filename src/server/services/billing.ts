@@ -18,7 +18,10 @@ import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, r
 import { zBillKhata } from "./khata-schema";
 import { requireModule, requireStaffRoom } from "./plan";
 import { freeSeats } from "./seating";
-import { requireBilling, STAFF_ACCESS, type StaffAccessKind } from "./staff-access";
+import { cashBackForCancel, NO_SHIFT, shiftAt, shiftForCash, shiftsOfDay } from "./shifts";
+import { raiseAlerts } from "./alerts";
+import { alertRules, ALERT_KEYS, type AlertRules } from "@/lib/alerts";
+import { canManage, isOwner, requireBilling, STAFF_ACCESS, type StaffAccessKind } from "./staff-access";
 import { sendWelcome } from "./welcome";
 
 /**
@@ -176,10 +179,11 @@ export async function billingCatalog(shop: { id: string; mode: string; billingSt
 export async function billingContext(user: SessionUser) {
   const { shop, branch, branches } = await billingScope(user);
   const today = istDate();
-  const [catalog, lastToken, khata] = await Promise.all([
+  const [catalog, lastToken, khata, shift] = await Promise.all([
     billingCatalog(shop, branch.id),
     db.bill.aggregate({ where: { shopId: shop.id, branchId: branch.id, businessDate: today }, _max: { token: true } }),
     khataCustomers(shop.id),
+    shop.cashShifts ? db.cashShift.findFirst({ where: { shopId: shop.id, branchId: branch.id, staffId: user.id, closedAt: null }, select: { id: true, openedAt: true } }) : null,
   ]);
   const a = shop.address;
   return {
@@ -203,6 +207,8 @@ export async function billingContext(user: SessionUser) {
     /** Shown when the shop has more than one branch; bills, stock and tokens are per branch. */
     branch: { id: branch.id, name: branch.name, multi: branches.length > 1 },
     cashier: { id: user.id, name: user.name ?? "Cashier", isOwner: user.role === "SHOP_OWNER" },
+    /** Cash shifts on: staff open one before billing (the owner may). null: not used here. */
+    shift: shop.cashShifts ? { needed: !isOwner(user), openedAt: shift?.openedAt.toISOString() ?? null } : null,
     today,
     lastToken: lastToken._max.token ?? 0,
     catalog,
@@ -264,7 +270,18 @@ export const zBillSync = z.object({ bills: z.array(zBill).min(1).max(200) });
 /** Save bills made on the device (idempotent by clientId). Returns the server number for each. */
 export async function syncBills(user: SessionUser, bills: BillInput[]) {
   requireBilling(user);
-  const { shop, branch, branches } = await billingScope(user);
+  const scope = await billingScope(user);
+  /** Outlets and days with something the shop may want an alert about. */
+  const look = new Map<string | null, Set<string>>();
+  try {
+    return await saveBills(user, bills, scope, (br, day) => look.set(br, (look.get(br) ?? new Set()).add(day)));
+  } finally {
+    // Also when a later bill in the batch was refused: the ones before it are saved.
+    for (const [br, days] of look) await raiseAlerts(scope.shop.id, br, [...days]);
+  }
+}
+
+async function saveBills(user: SessionUser, bills: BillInput[], { shop, branch, branches }: Awaited<ReturnType<typeof billingScope>>, lookAt: (branchId: string | null, day: string) => void) {
   const out: { clientId: string; id: string; number: number; duplicate: boolean }[] = [];
   // A bill keeps the branch it was made at; an unknown or closed branch, or no branch sent (older app), means the current one.
   const branchOfBill = (b: BillInput) => (b.branchId !== undefined && branches.some((x) => x.id === b.branchId) ? b.branchId : branch.id);
@@ -322,6 +339,10 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
     const kCustomer = khata ? await resolveBillCustomer(shop.id, khata) : null;
     try {
       const saved = await db.$transaction(async (tx) => {
+        // A bill made online belongs to the shift open now; the device's clock only matters for one made without internet.
+        const shift = await shiftAt(tx, { shopId: shop.id, branchId: billBranch, staffId: user.id, at: b.offline === false ? undefined : billedAt });
+        const unshifted = shop.cashShifts && !shift && !isOwner(user);
+        if (unshifted && b.offline === false) throw conflict(NO_SHIFT);
         const seq = await tx.shop.update({ where: { id: shop.id }, data: { billSeq: { increment: 1 } }, select: { billSeq: true } });
         const bill = await tx.bill.create({
           data: {
@@ -346,12 +367,14 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
             adjustReason: check.reason,
             orderTotal: table?.total ?? null,
             madeOffline: b.offline ?? null,
+            shiftId: shift?.id ?? null,
+            syncedAt: new Date(), // after any wait for the shift, so it reads as late if the shift was counted meanwhile
             items: { create: lines },
           },
           select: { id: true, number: true, total: true, businessDate: true },
         });
         if (khata && kCustomer) {
-          await postBillToKhata(tx, { shopId: shop.id, branchId: billBranch, customerId: kCustomer.id, bill, businessDate: bill.businessDate, paidNow: khata.paidNow, paidMode: khata.paidMode, user });
+          await postBillToKhata(tx, { shopId: shop.id, branchId: billBranch, customerId: kCustomer.id, bill, businessDate: bill.businessDate, paidNow: khata.paidNow, paidMode: khata.paidMode, user, shiftId: shift?.id ?? null });
         }
         // A table's order billed at the counter: close it (and its kitchen tickets).
         if (table) await closeTableOrder(tx, table, bill.id, shop.tableFreeOnBill);
@@ -360,10 +383,12 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
           if (closed.count !== 1) throw conflict(`${hold.code} ${hold.name} was just billed on another device`);
           if (lowered.length) await recordBillEvents(tx, user, [heldLower({ ...hold, shopId: shop.id, branchId: billBranch }, lowered, { id: bill.id, number: bill.number })]);
         }
-        await recordBillEvents(tx, user, check.events.map((e) => ({ ...e, shopId: shop.id, branchId: billBranch, billId: bill.id, billNumber: bill.number, tableOrderId: table?.id ?? null, occurredAt: billedAt })));
+        const noted = unshifted ? [...check.events, { type: "NO_SHIFT" as const, amount: bill.total, flagged: true, details: { offline: b.offline ?? null } }] : check.events;
+        if (noted.length || lowered.length) lookAt(billBranch, bill.businessDate);
+        await recordBillEvents(tx, user, noted.map((e) => ({ ...e, shopId: shop.id, branchId: billBranch, billId: bill.id, billNumber: bill.number, tableOrderId: table?.id ?? null, occurredAt: billedAt })));
         if (check.approvalId) {
           const used = await tx.billRequest.updateMany({ where: { id: check.approvalId, usedAt: null }, data: { usedAt: new Date(), billId: bill.id } });
-          if (used.count !== 1) throw conflict("That approval was already used. Ask the owner again.");
+          if (used.count !== 1) throw conflict("That approval was already used. Ask again.");
         }
         // Take sold units off stock (never below zero). Menu items don't track stock.
         for (const l of lines) {
@@ -476,7 +501,7 @@ async function checkBill(
   const fits = !!approval && off <= approval.amount && approval.proposedTotal === subtotal - b.discount && (approval.details as { fingerprint?: string }).fingerprint === billFingerprint(lines);
   const reason = b.adjustReason || (fits ? approval.reason : null) || null;
   if (enforce && (b.discount > 0 || removed.length) && !reason) throw badRequest("Give a reason for the discount or the items taken off");
-  if (enforce && !owner && (over || removed.length) && !fits) throw conflict(removed.length ? "This table's bill is below its order. It needs the owner's approval" : "This discount needs the owner's approval");
+  if (enforce && !owner && (over || removed.length) && !fits) throw conflict(removed.length ? "This table's bill is below its order. It needs approval" : "This discount needs approval");
   const common = { reason, requestId: fits ? approval.id : null };
   const decided = { approvedBy: fits ? approval.decidedByName : null, byOwner: owner, offline: b.offline ?? null };
   const events: Omit<BillEventInput, "shopId" | "branchId">[] = [];
@@ -503,13 +528,14 @@ export async function voidBill(user: SessionUser, billId: string, reason: string
   const bill = await db.bill.findFirst({ where: { id: billId, shopId: shop.id }, include: { items: true } });
   if (!bill) throw notFound("Bill");
   await db.$transaction((tx) => voidBillIn(tx, user, bill, reason));
+  await raiseAlerts(shop.id, bill.branchId);
   return { ok: true };
 }
 
 type BillWithItems = Prisma.BillGetPayload<{ include: { items: true } }>;
 
 /** Cancel a bill inside a transaction: the owner directly, or by approving someone's request. */
-export async function voidBillIn(tx: Prisma.TransactionClient, user: SessionUser, bill: BillWithItems, reason: string, request?: { id: string; requestedByName: string | null }) {
+export async function voidBillIn(tx: Prisma.TransactionClient, user: SessionUser, bill: BillWithItems, reason: string, request?: { id: string; requestedById: string; requestedByName: string | null }) {
   // One change to a bill at a time (a refund and a cancel can't both go through).
   await tx.$queryRaw`SELECT 1 FROM "Bill" WHERE "id" = ${bill.id} FOR UPDATE`;
   if (await tx.billRefund.count({ where: { billId: bill.id } })) throw conflict("Part of this bill was already refunded. Refund the rest instead of cancelling it.");
@@ -518,6 +544,7 @@ export async function voidBillIn(tx: Prisma.TransactionClient, user: SessionUser
     data: { status: "VOID", voidedAt: new Date(), voidReason: reason, voidedById: user.id },
   });
   if (r.count !== 1) throw conflict("This bill is already cancelled");
+  await cashBackForCancel(tx, bill, request ? { id: request.requestedById, name: request.requestedByName } : { id: user.id, name: user.name });
   if (bill.khataCustomerId) await reverseBillOnKhata(tx, bill.id);
   for (const l of bill.items) {
     if (l.stockItemId) {
@@ -534,7 +561,7 @@ export async function voidBillIn(tx: Prisma.TransactionClient, user: SessionUser
     await tx.$executeRaw`UPDATE "ShopInventory" SET "stock" = "stock" + ${units}, "updatedAt" = NOW() WHERE "id" = ${l.inventoryId} AND "trackStock" = true`;
   }
   await recordBillEvents(tx, user, [
-    { shopId: bill.shopId, branchId: bill.branchId, type: "BILL_CANCELLED", billId: bill.id, billNumber: bill.number, requestId: request?.id ?? null, amount: bill.total, reason, details: { askedBy: request?.requestedByName ?? null, byOwner: true, cashier: bill.cashierName } },
+    { shopId: bill.shopId, branchId: bill.branchId, type: "BILL_CANCELLED", billId: bill.id, billNumber: bill.number, requestId: request?.id ?? null, amount: bill.total, reason, details: { askedBy: request?.requestedByName ?? null, byOwner: isOwner(user), cashier: bill.cashierName } },
   ]);
   await audit(actorOf(user), "bill.void", "Bill", bill.id, { before: { status: "PAID", total: bill.total }, after: { number: bill.number, reason, requestId: request?.id } }, tx);
 }
@@ -607,8 +634,14 @@ export const zCloseDay = z.object({
 /** Close (or re-close) a day: freezes the totals as they are now, with the cash counted in the drawer. */
 export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDay>) {
   const { shop, branch, branchId } = await billingScope(user);
+  // With shifts, a cashier counts their own drawer; the day is closed by someone who checks them.
+  if (shop.cashShifts && !canManage(user)) throw forbidden("A manager or the owner closes the day. Close your own shift instead.");
   if (input.date > istDate()) throw badRequest("You can't close a future day");
   const s = await daySummary(shop.id, input.date, branchId);
+  // With shifts, every drawer was counted already: the day takes over how they came out instead of another count.
+  const drawers = shop.cashShifts ? await shiftsOfDay(shop.id, branchId, input.date) : null;
+  if (drawers?.open.length) throw conflict(`Close ${drawers.open.join(" and ")}'s shift first`);
+  const countedCash = drawers ? (drawers.counted ? s.expectedCash + drawers.difference : null) : (input.countedCash ?? null);
   const data = {
     billCount: s.billCount,
     sales: s.sales,
@@ -624,7 +657,7 @@ export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDa
     refunds: s.refunds,
     cashRefunds: s.cashRefunds,
     expectedCash: s.expectedCash,
-    countedCash: input.countedCash ?? null,
+    countedCash,
     note: input.note || null,
     closedById: user.id,
     closedAt: new Date(),
@@ -641,7 +674,7 @@ export async function closeDay(user: SessionUser, input: z.infer<typeof zCloseDa
     }
     return tx.dayClose.upsert({ where: key, create: { shopId: shop.id, branchKey: branchId ?? "", businessDate: input.date, ...data }, update: data });
   });
-  await audit(actorOf(user), "billing.close_day", "Shop", shop.id, { after: { date: input.date, branch: branch.name, sales: s.sales, countedCash: input.countedCash } });
+  await audit(actorOf(user), "billing.close_day", "Shop", shop.id, { after: { date: input.date, branch: branch.name, sales: s.sales, countedCash } });
   return row;
 }
 
@@ -661,7 +694,11 @@ export async function addExpense(user: SessionUser, input: z.infer<typeof zExpen
   const { shop, branchId } = await billingScope(user);
   requireModule(shop, "accounts");
   if (input.date > istDate()) throw badRequest("Expense date can't be in the future");
-  const e = await db.shopExpense.create({ data: { shopId: shop.id, branchId, ...input, note: input.note || null, createdById: user.id } });
+  const e = await db.$transaction(async (tx) => {
+    // Only what's paid today comes out of the drawer now; an older expense is just being written down.
+    const shiftId = input.paymentMode === "CASH" && input.date === istDate() ? await shiftForCash(tx, user, shop, branchId) : null;
+    return tx.shopExpense.create({ data: { shopId: shop.id, branchId, ...input, note: input.note || null, createdById: user.id, shiftId } });
+  });
   await audit(actorOf(user), "billing.expense_add", "ShopExpense", e.id, { after: input });
   return e;
 }
@@ -772,7 +809,14 @@ export const zBillingSettings = z.object({
   /** Bill checks: ask the owner before big discounts and lowered table bills. */
   billControls: z.boolean().optional(),
   discountLimitBps: z.number().int().min(0).max(10_000).optional(),
+  /** The most a manager can approve off one bill (paise). */
+  managerLimit: z.number().int().min(0).max(100_000_000).optional(),
+  cashShifts: z.boolean().optional(),
+  alertsOn: z.boolean().optional(),
+  alertRules: z.object(Object.fromEntries(ALERT_KEYS.map((k) => [k, z.number().int().min(1).max(1_000_000_000).nullable()])) as Record<keyof AlertRules, z.ZodNullable<z.ZodNumber>>).optional(),
 });
+/** Settings that decide what staff may do: a change is also written to the shop's own record. */
+const RULE_SETTINGS = ["billControls", "discountLimitBps", "managerLimit", "cashShifts", "alertsOn", "alertRules"] as const;
 
 export async function updateBillingSettings(user: SessionUser, input: z.infer<typeof zBillingSettings>) {
   requireOwner(user);
@@ -789,6 +833,9 @@ export async function updateBillingSettings(user: SessionUser, input: z.infer<ty
   });
   const before = Object.fromEntries(Object.keys(input).map((k) => [k, shop[k as keyof typeof input]]));
   await audit(actorOf(user), "billing.settings", "Shop", shop.id, { before, after: input });
+  const rules = (o: Record<string, unknown>) => Object.fromEntries(RULE_SETTINGS.filter((k) => input[k] !== undefined).map((k) => [k, k === "alertRules" ? alertRules(o[k]) : o[k]]));
+  const [was, now] = [rules(before), rules(input)];
+  if (JSON.stringify(was) !== JSON.stringify(now)) await recordBillEvents(db, user, [{ shopId: shop.id, branchId: null, type: "RULES_CHANGED", details: { was, now } }]);
   return { ok: true };
 }
 
@@ -851,16 +898,18 @@ export const zCashier = z.object({
 
 /** What an outlet login can do, as stored (canBill / canStock). */
 const accessFlags = (a: StaffAccessKind | undefined) => ({
-  canBill: a === undefined || a === "BILLING" || a === "BOTH",
-  canStock: a === "STOCK" || a === "BOTH",
+  canBill: a === undefined || a === "BILLING" || a === "BOTH" || a === "MANAGER",
+  canStock: a === "STOCK" || a === "BOTH" || a === "MANAGER",
   canWait: a === "WAITER",
   canKitchen: a === "KITCHEN",
+  canManage: a === "MANAGER",
 });
-const accessOf = (s: { canBill: boolean; canStock: boolean; canWait: boolean; canKitchen: boolean }): StaffAccessKind =>
-  s.canBill && s.canStock ? "BOTH" : s.canStock ? "STOCK" : s.canWait ? "WAITER" : s.canKitchen ? "KITCHEN" : "BILLING";
+const accessOf = (s: { canBill: boolean; canStock: boolean; canWait: boolean; canKitchen: boolean; canManage: boolean }): StaffAccessKind =>
+  s.canManage ? "MANAGER" : s.canBill && s.canStock ? "BOTH" : s.canStock ? "STOCK" : s.canWait ? "WAITER" : s.canKitchen ? "KITCHEN" : "BILLING";
 /** Waiter and kitchen logins come with their modules. */
 function requireAccessModules(shop: Parameters<typeof requireModule>[0], flags: ReturnType<typeof accessFlags>) {
-  if (flags.canStock) requireModule(shop, "inventory");
+  // A manager gets inventory if the shop has it.
+  if (flags.canStock && !flags.canManage) requireModule(shop, "inventory");
   if (flags.canWait) requireModule(shop, "waiters");
   if (flags.canKitchen) requireModule(shop, "kitchen");
 }
@@ -932,6 +981,7 @@ export async function setCashierAccess(user: SessionUser, cashierId: string, acc
   requireAccessModules(await billingShopFor(user), flags);
   await db.shopStaff.update({ where: { id: staff.id }, data: flags });
   await audit(actorOf(user), "cashier.access", "User", staff.userId, { before: { access: accessOf(staff) }, after: { access } });
+  if (accessOf(staff) !== access) await recordBillEvents(db, user, [{ shopId: staff.shopId, branchId: staff.branchId, type: "ACCESS_CHANGED", details: { person: staff.user.name, was: accessOf(staff), now: access } }]);
   return { ok: true };
 }
 

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Loader2, ShieldCheck, TriangleAlert } from "lucide-react";
+import { BellRing, Check, Loader2, ShieldCheck, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -16,7 +16,10 @@ import { api, errorMessage } from "@/lib/api-client";
 import { BILL_EVENTS, type BillEventType } from "@/lib/bill-checks";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
+import { ALERT_KEYS, ALERT_RULES, type AlertRules } from "@/lib/alerts";
 import type { BillChecks } from "@/server/services/bill-control";
+import { ShiftRows } from "../shift/shift-rows";
+import { differenceText } from "../shift/shift-dialogs";
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 const day = (d: string) => new Date(`${d}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
@@ -50,8 +53,8 @@ export function ChecksClient({ data, all, filter }: { data: BillChecks; all: boo
   return (
     <>
       {data.pending.length > 0 && (
-        <section className="space-y-2" aria-label="Waiting for you">
-          <h2 className="font-semibold">Waiting for you ({data.pending.length})</h2>
+        <section className="space-y-2" aria-label="Waiting for an answer">
+          <h2 className="font-semibold">Waiting for an answer ({data.pending.length})</h2>
           <div className="grid gap-3 md:grid-cols-2">
             {data.pending.map((r) => (
               <PendingCard key={r.id} r={r} />
@@ -59,6 +62,8 @@ export function ChecksClient({ data, all, filter }: { data: BillChecks; all: boo
           </div>
         </section>
       )}
+
+      {data.alerts.length > 0 && <Alerts alerts={data.alerts} />}
 
       <Card className="gap-0 overflow-hidden p-0">
         <div className="grid grid-cols-2 divide-x divide-y md:grid-cols-4 md:divide-y-0">
@@ -118,7 +123,13 @@ export function ChecksClient({ data, all, filter }: { data: BillChecks; all: boo
         </Card>
 
         <div className="space-y-4">
-          <Rules key={`${data.controls.on}${data.controls.limitBps}`} controls={data.controls} />
+          {data.controls.shifts && (
+            <Card className="gap-1 p-4">
+              <h2 className="font-semibold">Shifts</h2>
+              {data.shifts.length === 0 ? <p className="text-sm text-muted-foreground">No shifts in this period.</p> : <ShiftRows shifts={data.shifts} />}
+            </Card>
+          )}
+          {data.owner && <Rules key={JSON.stringify(data.controls)} controls={data.controls} />}
           {data.types.length > 0 && (
             <Card className="gap-1 p-4">
               <h2 className="pb-1 font-semibold">By type</h2>
@@ -261,15 +272,21 @@ function PendingCard({ r }: { r: Pending }) {
           {d.restock ? ", and the items go back in stock" : ""}.
         </p>
       )}
-      <Input value={note} onChange={(e) => setNote(e.target.value.slice(0, 200))} placeholder="Note (optional)" aria-label="Note" />
-      <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" disabled={!!busy} onClick={() => answer("reject")}>
-          {busy === "reject" && <Loader2 className="size-4 animate-spin" />} Decline
-        </Button>
-        <Button disabled={!!busy} onClick={() => answer("approve")}>
-          {busy === "approve" && <Loader2 className="size-4 animate-spin" />} Approve
-        </Button>
-      </div>
+      {r.blocked ? (
+        <p className="rounded-xl bg-muted/60 p-3 text-sm text-muted-foreground">{r.blocked}.</p>
+      ) : (
+        <Input value={note} onChange={(e) => setNote(e.target.value.slice(0, 200))} placeholder="Note (optional)" aria-label="Note" />
+      )}
+      {r.blocked ? null : (
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant="outline" disabled={!!busy} onClick={() => answer("reject")}>
+            {busy === "reject" && <Loader2 className="size-4 animate-spin" />} Decline
+          </Button>
+          <Button disabled={!!busy} onClick={() => answer("approve")}>
+            {busy === "approve" && <Loader2 className="size-4 animate-spin" />} Approve
+          </Button>
+        </div>
+      )}
     </Card>
   );
 }
@@ -280,6 +297,19 @@ const Row = ({ left, right, bold }: { left: string; right: string; bold?: boolea
     <span className="tabular-nums">{right}</span>
   </p>
 );
+
+type Rec = Record<string, unknown> | undefined;
+const ACCESS_LABEL: Record<string, string> = { BILLING: "Billing", STOCK: "Inventory", BOTH: "Billing + inventory", WAITER: "Waiter", KITCHEN: "Kitchen", MANAGER: "Manager" };
+const RULE_LABEL: Record<string, string> = { billControls: "Staff must ask first", discountLimitBps: "Staff discount limit", managerLimit: "Manager limit", cashShifts: "Cash shifts", alertsOn: "Alerts" };
+/** What the owner changed in the rules, old → new. */
+function ruleChanges(was: Rec, now: Rec): string[] {
+  const show = (k: string, v: unknown) => (typeof v === "boolean" ? (v ? "on" : "off") : k === "discountLimitBps" ? `${Number(v) / 100}%` : formatINR(Number(v)));
+  const point = (k: keyof AlertRules, v: unknown) => (v == null ? "off" : ALERT_RULES[k].unit === "money" ? formatINR(Number(v)) : ALERT_RULES[k].unit === "percent" ? `${v}%` : String(v));
+  const out = Object.keys(RULE_LABEL).flatMap((k) => (now && k in now && was?.[k] !== now[k] ? [`${RULE_LABEL[k]}: ${show(k, was?.[k])} → ${show(k, now[k])}`] : []));
+  const [a, b] = [was?.alertRules, now?.alertRules] as (AlertRules | undefined)[];
+  if (a && b) out.push(...ALERT_KEYS.filter((k) => a[k] !== b[k]).map((k) => `${ALERT_RULES[k].label}: ${point(k, a[k])} → ${point(k, b[k])}`));
+  return out;
+}
 
 /** The extra facts of an event, in a few words. */
 function facts(e: Event): string[] {
@@ -305,6 +335,13 @@ function facts(e: Event): string[] {
     items?: { name: string; quantity: number }[];
     removed?: { name: string; ordered: number; billed: number }[];
     lines?: { name: string; quantity: number }[] | null;
+    person?: string | null;
+    expected?: number;
+    counted?: number;
+    firstCount?: number;
+    difference?: number;
+    was?: unknown;
+    now?: unknown;
   };
   const out: string[] = [];
   if (d.hold) out.push(`${d.hold} ${d.name ?? ""}`.trim());
@@ -319,8 +356,11 @@ function facts(e: Event): string[] {
     const c = (n: number | null) => (n == null ? "not counted" : formatINR(n));
     out.push(`${day(d.date!)}: ${c(d.before.counted)} → ${c(d.after.counted)}`);
   }
+  if (e.type === "SHIFT_DIFF") out.push(`${d.person ?? "Staff"}'s drawer`, `counted ${formatINR(d.counted ?? 0)}, should be ${formatINR(d.expected ?? 0)}: ${differenceText(d.difference ?? 0).toLowerCase()}`, d.firstCount !== d.counted ? `first count ${formatINR(d.firstCount ?? 0)}` : "");
+  if (e.type === "ACCESS_CHANGED") out.push(`${d.person ?? "Staff"}: ${ACCESS_LABEL[String(d.was)] ?? d.was} → ${ACCESS_LABEL[String(d.now)] ?? d.now}`);
+  if (e.type === "RULES_CHANGED") out.push(...ruleChanges(d.was as Rec, d.now as Rec));
   if (e.type === "REQUEST_REJECTED" && d.askedFor) out.push(`${d.askedBy ?? "Staff"} asked: ${d.askedFor}`);
-  if (["REFUND", "BILL_CANCELLED"].includes(e.type)) out.push(d.askedBy && d.askedBy !== e.by ? `asked by ${d.askedBy}, approved by ${e.by}` : "done by the owner, nobody else approved it");
+  if (["REFUND", "BILL_CANCELLED"].includes(e.type)) out.push(d.askedBy && (d.askedBy !== e.by || !d.byOwner) ? `asked by ${d.askedBy}, approved by ${e.by}` : "done by the owner, nobody else approved it");
   if (["DISCOUNT", "TABLE_LOWER"].includes(e.type)) {
     if (d.approvedBy) out.push(`approved by ${d.approvedBy}`);
     else if (d.byOwner) out.push("by the owner");
@@ -365,7 +405,7 @@ function EventRow({ e }: { e: Event }) {
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1">
         {e.amount != null && <span className="font-semibold tabular-nums">{formatINR(e.amount)}</span>}
-        {e.flagged && !e.reviewedAt && (
+        {e.flagged && !e.reviewedAt && !e.own && (
           <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={checked}>
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} Checked
           </Button>
@@ -375,17 +415,84 @@ function EventRow({ e }: { e: Event }) {
   );
 }
 
+/** Unusual figures, by the shop's own thresholds. */
+function Alerts({ alerts }: { alerts: BillChecks["alerts"] }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [showDone, setShowDone] = useState(false);
+  const open = alerts.filter((a) => !a.reviewedBy);
+  const done = alerts.filter((a) => a.reviewedBy);
+  async function checked(id: string) {
+    setBusy(id);
+    try {
+      await api(`/shop/billing/alerts/${id}`, { method: "PATCH", body: {} });
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(null);
+      router.refresh();
+    }
+  }
+  return (
+    <Card className="gap-1 p-4" aria-label="Alerts">
+      <h2 className="flex items-center gap-2 font-semibold">
+        <BellRing className="size-4 text-amber-600" /> Alerts {open.length > 0 && `(${open.length})`}
+      </h2>
+      {open.length === 0 && <p className="text-sm text-muted-foreground">Nothing new to look at.</p>}
+      <ul className="divide-y text-sm">
+        {[...open, ...(showDone ? done : [])].map((a) => (
+          <li key={a.id} className="flex items-center justify-between gap-3 py-2">
+            <span className="min-w-0">
+              <span className="block font-medium break-words">{a.text}</span>
+              <span className="text-xs text-muted-foreground">{[day(a.day), a.branch, a.reviewedBy && `checked by ${a.reviewedBy}`].filter(Boolean).join(" · ")}</span>
+            </span>
+            {!a.reviewedBy && (
+              <Button size="sm" variant="outline" className="h-7" disabled={busy === a.id} onClick={() => checked(a.id)}>
+                {busy === a.id ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} Checked
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {done.length > 0 && (
+        <button type="button" className="self-start text-xs text-muted-foreground underline" onClick={() => setShowDone((v) => !v)}>
+          {showDone ? "Hide" : "Show"} {done.length} already checked
+        </button>
+      )}
+      <p className="text-xs text-muted-foreground">An alert is a reason to look. It doesn&apos;t mean someone did something wrong.</p>
+    </Card>
+  );
+}
+
+const digits = (v: string) => v.replace(/[^\d.]/g, "").slice(0, 9);
+/** A threshold as typed (rupees, percent or a count), and back to what's stored. */
+const typed = (k: keyof AlertRules, v: number | null) => (v == null ? "" : String(ALERT_RULES[k].unit === "money" ? v / 100 : v));
+const stored = (k: keyof AlertRules, v: string) => (Number(v) > 0 ? Math.max(1, Math.round(Number(v) * (ALERT_RULES[k].unit === "money" ? 100 : 1))) : null);
+
 function Rules({ controls }: { controls: BillChecks["controls"] }) {
   const router = useRouter();
   const [on, setOn] = useState(controls.on);
   const [limit, setLimit] = useState(String(controls.limitBps / 100));
+  const [manager, setManager] = useState(String(controls.managerLimit / 100));
+  const [shifts, setShifts] = useState(controls.shifts);
+  const [alerts, setAlerts] = useState(controls.alerts);
+  const [rules, setRules] = useState(() => Object.fromEntries(ALERT_KEYS.map((k) => [k, typed(k, controls.rules[k])])) as Record<keyof AlertRules, string>);
   const [busy, setBusy] = useState(false);
   const bps = Math.round((Number(limit) || 0) * 100);
-  const changed = on !== controls.on || bps !== controls.limitBps;
+  const managerLimit = Math.round((Number(manager) || 0) * 100);
+  const next = Object.fromEntries(ALERT_KEYS.map((k) => [k, stored(k, rules[k])])) as AlertRules;
+  const change = {
+    ...(on !== controls.on ? { billControls: on } : {}),
+    ...(bps !== controls.limitBps ? { discountLimitBps: bps } : {}),
+    ...(managerLimit !== controls.managerLimit ? { managerLimit } : {}),
+    ...(shifts !== controls.shifts ? { cashShifts: shifts } : {}),
+    ...(alerts !== controls.alerts ? { alertsOn: alerts } : {}),
+    ...(ALERT_KEYS.some((k) => next[k] !== controls.rules[k]) ? { alertRules: next } : {}),
+  };
   async function save() {
     setBusy(true);
     try {
-      await api("/shop/billing/settings", { method: "PATCH", body: { billControls: on, discountLimitBps: bps } });
+      await api("/shop/billing/settings", { method: "PATCH", body: change });
       toast.success("Saved");
       router.refresh();
     } catch (e) {
@@ -397,32 +504,61 @@ function Rules({ controls }: { controls: BillChecks["controls"] }) {
   return (
     <Card className="gap-3 p-4">
       <h2 className="flex items-center gap-2 font-semibold">
-        <ShieldCheck className="size-4 text-primary" /> Approval rules
+        <ShieldCheck className="size-4 text-primary" /> Rules
       </h2>
-      <label className="flex items-start justify-between gap-3 text-sm">
-        <span>
-          Staff must ask you first
-          <span className="block text-xs text-muted-foreground">
-            For discounts above the limit, and table bills below the table&apos;s order. Every discount also needs a reason. {on ? "" : "Off now: these are only recorded here."}
-          </span>
-        </span>
-        <Switch checked={on} onCheckedChange={setOn} aria-label="Staff must ask you first" />
-      </label>
-      <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="limit" className="font-normal">
-          Discount staff can give on their own
-        </Label>
-        <span className="flex items-center gap-1 text-sm">
-          <Input id="limit" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" className="h-8 w-16 text-right" />%
-        </span>
-      </div>
+      <Toggle on={on} set={setOn} title="Staff must ask first">
+        For discounts above the limit, and table bills below the table&apos;s order. Every discount also needs a reason. {on ? "" : "Off now: these are only recorded here."}
+      </Toggle>
+      <Amount id="limit" label="Discount staff can give on their own" value={limit} set={setLimit} after="%" />
       {bps > 10_000 && <p className="text-xs text-red-600">Enter a number from 0 to 100.</p>}
-      {changed && (
+      <Amount id="manager-limit" label="Most a manager can approve off one bill" value={manager} set={setManager} before="₹" />
+      <p className="text-xs text-muted-foreground">Above that, only you can approve. Managers can never approve their own requests. Add one in Staff logins.</p>
+      <hr />
+      <Toggle on={shifts} set={setShifts} title="Cash shifts">
+        Staff enter the cash in the drawer before they bill, and count it when they finish. A manager or you close the day.
+      </Toggle>
+      <hr />
+      <Toggle on={alerts} set={setAlerts} title="Alerts">
+        A notification when something reaches these figures. Leave one empty to switch it off.
+      </Toggle>
+      {alerts &&
+        ALERT_KEYS.filter((k) => shifts || (k !== "cashDiff" && k !== "noShift")).map((k) => {
+          const unit = ALERT_RULES[k].unit;
+          return <Amount key={k} id={`alert-${k}`} label={ALERT_RULES[k].label} value={rules[k]} set={(v) => setRules((r) => ({ ...r, [k]: v }))} before={unit === "money" ? "₹" : undefined} after={unit === "percent" ? "%" : unit === "count" ? "times" : undefined} />;
+        })}
+      {Object.keys(change).length > 0 && (
         <Button size="sm" disabled={busy || bps > 10_000} onClick={save}>
           {busy && <Loader2 className="size-4 animate-spin" />} Save
         </Button>
       )}
-      <p className="text-xs text-muted-foreground">Without internet the bill goes through and is marked here for you to check.</p>
+      <p className="text-xs text-muted-foreground">Without internet the bill goes through and is marked here to check.</p>
     </Card>
+  );
+}
+
+function Toggle({ on, set, title, children }: { on: boolean; set: (v: boolean) => void; title: string; children: React.ReactNode }) {
+  return (
+    <label className="flex items-start justify-between gap-3 text-sm">
+      <span>
+        {title}
+        <span className="block text-xs text-muted-foreground">{children}</span>
+      </span>
+      <Switch checked={on} onCheckedChange={set} aria-label={title} />
+    </label>
+  );
+}
+
+function Amount({ id, label, value, set, before, after }: { id: string; label: string; value: string; set: (v: string) => void; before?: string; after?: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <Label htmlFor={id} className="font-normal">
+        {label}
+      </Label>
+      <span className="flex shrink-0 items-center gap-1 text-sm">
+        {before}
+        <Input id={id} value={value} onChange={(e) => set(digits(e.target.value))} inputMode="decimal" className="h-8 w-20 text-right" />
+        {after}
+      </span>
+    </div>
   );
 }

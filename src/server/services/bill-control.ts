@@ -11,8 +11,11 @@ import { audit } from "./audit";
 import { recordBillEvents } from "./bill-events";
 import { billingShopFor, istDate, voidBillIn } from "./billing";
 import { billingScope } from "./branches";
-import { notifyShop, notifyUsers } from "./notification";
-import { canKitchen, requireBilling, requireWaiter } from "./staff-access";
+import { notifyUsers, shopOwnerUserIds } from "./notification";
+import { listAlerts, outletManagers, raiseAlerts, reviewAlert } from "./alerts";
+import { listShifts, shiftAt } from "./shifts";
+import { alertRules } from "@/lib/alerts";
+import { canKitchen, canManage, isOwner, requireBilling, requireManager, requireWaiter } from "./staff-access";
 
 /**
  * Bill checks: who may take money off a bill, and the owner's record of it.
@@ -20,16 +23,35 @@ import { canKitchen, requireBilling, requireWaiter } from "./staff-access";
  *   that one bill (checked in billing.ts when the bill is saved).
  * - After billing: the bill never changes. A correction is a refund record next to it, or the whole bill is cancelled.
  *   Staff ask, the owner decides; an owner's own changes go straight through and are marked as such.
+ * - An outlet's manager decides too, up to the owner's limit per bill, and never on something they asked for themselves.
  * - Everything is written to BillEvent, which nobody can edit or delete (database triggers).
  */
 
 const actorOf = (u: SessionUser) => ({ id: u.id, role: u.role });
-const isOwner = (u: SessionUser) => u.role === "SHOP_OWNER";
 const LINK = "/shop/billing/checks";
 const isDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
 /** A request made before billing is only useful while the customer is at the counter. */
 const STALE_MS = 3 * 3_600_000;
 const BEFORE_BILLING = ["DISCOUNT", "TABLE_LOWER"] as const;
+
+/** What a request takes off its bill in all, counting refunds already given: small steps don't get around the limit. */
+const takesOff = (r: Pick<BillRequest, "billId" | "amount" | "proposedTotal">, billTotal: number | null | undefined) => (r.billId && billTotal != null ? billTotal - r.proposedTotal : r.amount);
+
+type ShopRules = { id: string; managerLimit: number };
+/** Why this person can't answer this request, or null if they can. */
+function whyNot(user: SessionUser, shop: ShopRules, r: BillRequest, billTotal: number | null | undefined) {
+  if (isOwner(user)) return null;
+  if (!canManage(user)) return "Only a manager or the shop owner can approve this";
+  if (r.requestedById === user.id) return "Someone else has to answer your own request";
+  if (takesOff(r, billTotal) > shop.managerLimit) return `Above your limit of ${formatINR(shop.managerLimit)}. The owner has to answer this`;
+  return null;
+}
+
+/** Tell whoever can answer: the owner, and the outlet's managers if it's within their limit. */
+async function notifyApprovers(shop: ShopRules, r: BillRequest, billTotal: number | null, n: { title: string; body: string }) {
+  const managers = takesOff(r, billTotal) <= shop.managerLimit ? await outletManagers(shop.id, r.branchId) : [];
+  await notifyUsers([...(await shopOwnerUserIds(shop.id)), ...managers].filter((id) => id !== r.requestedById), { type: "SHOP", ...n, link: LINK });
+}
 
 const zReason = z.string().trim().min(3, "Give a reason").max(200);
 
@@ -89,11 +111,9 @@ export async function askApproval(user: SessionUser, input: z.infer<typeof zAppr
       },
     });
   });
-  await notifyShop(shop.id, {
-    type: "SHOP",
+  await notifyApprovers(shop, r, null, {
     title: removed.length ? `${order!.tableName}: approve a lower bill?` : "Approve a discount?",
     body: `${user.name ?? "Counter"} asks to take ${formatINR(r.amount)} off ${formatINR(r.originalTotal)}. Reason: ${r.reason}`,
-    link: LINK,
   });
   return view(r);
 }
@@ -187,7 +207,7 @@ export async function adjustBill(user: SessionUser, billId: string, input: z.inf
   const again = await db.billRequest.findUnique({ where: { shopId_clientRef: { shopId: shop.id, clientRef: input.clientRef } } });
   if (again) return view(again);
   if (bill.status === "VOID") throw conflict("This bill is already cancelled");
-  if (await db.billRequest.count({ where: { billId, status: "PENDING" } })) throw conflict("A change to this bill is already waiting for the owner");
+  if (await db.billRequest.count({ where: { billId, status: "PENDING" } })) throw conflict("A change to this bill is already waiting for approval");
   const refunded = refundedOf(bill);
   let amount = bill.total;
   let details: RefundDetails | Record<string, never> = {};
@@ -218,15 +238,14 @@ export async function adjustBill(user: SessionUser, billId: string, input: z.inf
       await applyChange(tx, user, req);
       return req;
     });
+    await raiseAlerts(shop.id, bill.branchId);
     return view(r);
   }
   const r = await db.billRequest.create({ data });
   await audit(actorOf(user), "bill.change_asked", "Bill", bill.id, { after: { kind: r.kind, amount: r.amount, reason: r.reason } });
-  await notifyShop(shop.id, {
-    type: "SHOP",
+  await notifyApprovers(shop, r, bill.total, {
     title: r.kind === "CANCEL" ? `Cancel bill no. ${bill.number}?` : `Refund ${formatINR(r.amount)} on bill no. ${bill.number}?`,
     body: `${user.name ?? "Counter"} asks. Reason: ${r.reason}`,
-    link: LINK,
   });
   return view(r);
 }
@@ -242,6 +261,8 @@ async function applyChange(tx: Prisma.TransactionClient, owner: SessionUser, req
   const { amount } = priceRefund(bill, d.lines ? { lines: d.lines } : { amount: req.amount });
   if (amount !== req.amount) throw conflict("This bill changed since the request. Ask again.");
   const today = istDate();
+  // Cash goes back over the counter: out of the drawer of the person who asked.
+  const drawer = d.paymentMode === "CASH" ? await shiftAt(tx, { shopId: bill.shopId, branchId: bill.branchId, staffId: req.requestedById }) : null;
   await tx.billRefund.create({
     data: {
       shopId: bill.shopId,
@@ -257,6 +278,7 @@ async function applyChange(tx: Prisma.TransactionClient, owner: SessionUser, req
       requestedById: req.requestedById,
       approvedById: owner.id,
       approvedByName: owner.name ?? null,
+      shiftId: drawer?.open ? drawer.id : null,
     },
   });
   if (d.paymentMode === "CREDIT" && bill.khataCustomerId) {
@@ -298,7 +320,7 @@ async function applyChange(tx: Prisma.TransactionClient, owner: SessionUser, req
       requestId: req.id,
       amount,
       reason: req.reason,
-      details: { askedBy: req.requestedByName, byOwner: true, mode: d.paymentMode, lines: d.lines, billTotal: bill.total, revisedTotal: req.proposedTotal, cashier: bill.cashierName },
+      details: { askedBy: req.requestedByName, byOwner: isOwner(owner), mode: d.paymentMode, lines: d.lines, billTotal: bill.total, revisedTotal: req.proposedTotal, cashier: bill.cashierName },
     },
   ]);
   await audit(actorOf(owner), "bill.refund", "Bill", bill.id, { before: { total: req.originalTotal }, after: { total: req.proposedTotal, refund: amount, mode: d.paymentMode, reason: req.reason, requestId: req.id } }, tx);
@@ -308,8 +330,12 @@ export const zDecision = z.object({ action: z.enum(["approve", "reject", "withdr
 
 export async function decideRequest(user: SessionUser, id: string, input: z.infer<typeof zDecision>) {
   if (input.action === "withdraw") return withdrawRequest(user, id);
-  if (!isOwner(user)) throw forbidden("Only the shop owner can approve this");
+  requireManager(user);
   const r = await requestOf(user, id);
+  const { shop } = await billingScope(user);
+  const billNow = r.billId ? await db.bill.findUnique({ where: { id: r.billId }, select: { total: true } }) : null;
+  const no = whyNot(user, shop, r, billNow?.total);
+  if (no) throw forbidden(no);
   const approve = input.action === "approve";
   await db.$transaction(async (tx) => {
     const done = await tx.billRequest.updateMany({
@@ -335,10 +361,11 @@ export async function decideRequest(user: SessionUser, id: string, input: z.infe
     }
     await audit(actorOf(user), approve ? "bill.request_approve" : "bill.request_reject", "BillRequest", r.id, { after: { kind: r.kind, amount: r.amount, note: input.note } }, tx);
   });
+  await raiseAlerts(r.shopId, r.branchId);
   if (r.requestedById !== user.id) {
     await notifyUsers([r.requestedById], {
       type: "SHOP",
-      title: approve ? "The owner approved it" : "The owner declined",
+      title: `${user.name ?? "The owner"} ${approve ? "approved it" : "declined"}`,
       body: `${formatINR(r.amount)} off · ${r.reason}${input.note ? ` · ${input.note}` : ""}`,
       link: r.billId ? "/shop/billing/bills" : "/shop/billing",
     });
@@ -397,34 +424,47 @@ export async function saveDeviceEvents(user: SessionUser, input: z.infer<typeof 
       };
     }),
   );
+  await raiseAlerts(shop.id, branch.id);
   return { ok: true };
 }
 
 // ───────────────────────────── The owner's screen ─────────────────────────────
 
 export async function reviewEvent(user: SessionUser, id: string, note: string | null) {
-  if (!isOwner(user)) throw forbidden("Only the shop owner can do this");
-  const shop = await billingShopFor(user);
-  const r = await db.billEvent.updateMany({ where: { id, shopId: shop.id, reviewedAt: null }, data: { reviewedAt: new Date(), reviewedById: user.id, reviewNote: note || null } });
-  if (r.count !== 1) throw conflict("Already checked");
+  requireManager(user);
+  const { shop, branchId } = await billingScope(user);
+  // A manager checks their own outlet, and not what they did themselves.
+  const mine = isOwner(user) ? {} : { branchId, NOT: { staffId: user.id } };
+  const r = await db.billEvent.updateMany({ where: { id, shopId: shop.id, ...mine, reviewedAt: null }, data: { reviewedAt: new Date(), reviewedById: user.id, reviewNote: note || null } });
+  if (r.count !== 1) throw conflict(isOwner(user) ? "Already checked" : "Already checked, or not yours to check");
   return { ok: true };
+}
+
+export async function reviewShopAlert(user: SessionUser, id: string, note: string | null) {
+  requireManager(user);
+  const { shop, branchId } = await billingScope(user);
+  return reviewAlert(user, shop.id, isOwner(user) ? undefined : branchId, id, note);
 }
 
 export type ChecksFilter = { from: string; to: string; allBranches?: boolean; staffId?: string; type?: string; onlyFlagged?: boolean };
 
 export async function billChecks(user: SessionUser, f: ChecksFilter) {
-  if (!isOwner(user)) throw forbidden("Only the shop owner can see this");
+  requireManager(user);
   if (!isDay(f.from) || !isDay(f.to) || f.from > f.to) throw badRequest("Choose a valid date range");
-  const { shop, branch, branches } = await billingScope(user);
-  const all = !!f.allBranches && branches.length > 1;
+  const owner = isOwner(user);
+  const scope = await billingScope(user);
+  const { shop, branch } = scope;
+  // A manager's view stops at their own outlet.
+  const branches = owner ? scope.branches : [branch];
+  const all = owner && !!f.allBranches && branches.length > 1;
   const br = all ? {} : { branchId: branch.id };
   const range = { gte: f.from, lte: f.to };
   const inRange = { shopId: shop.id, ...br, businessDate: range };
   const eventWhere = { ...inRange, ...(f.staffId ? { staffId: f.staffId } : {}), ...(f.type ? { type: f.type } : {}), ...(f.onlyFlagged ? { flagged: true, reviewedAt: null } : {}) };
-  const [pending, bills, refunds, byType, byStaff, billsByStaff, billsByBranch, refundsByBranch, closes, events, eventCount, toCheck, refundsByStaff] = await Promise.all([
+  const [pending, bills, refunds, byType, byStaff, billsByStaff, billsByBranch, refundsByBranch, closes, events, eventCount, toCheck, refundsByStaff, alerts, shifts] = await Promise.all([
     // Requests from every outlet: the owner may be looking at another one.
     db.billRequest.findMany({
-      where: { shopId: shop.id, status: "PENDING", OR: [{ kind: { in: ["REFUND", "CANCEL"] } }, { kind: { in: [...BEFORE_BILLING] }, requestedAt: { gte: new Date(Date.now() - STALE_MS) } }] },
+      where: { shopId: shop.id, ...(owner ? {} : { branchId: branch.id }), status: "PENDING", OR: [{ kind: { in: ["REFUND", "CANCEL"] } }, { kind: { in: [...BEFORE_BILLING] }, requestedAt: { gte: new Date(Date.now() - STALE_MS) } }] },
       include: { bill: { select: { number: true, billedAt: true, cashierName: true, total: true } } },
       orderBy: { requestedAt: "asc" },
       take: 100,
@@ -441,6 +481,9 @@ export async function billChecks(user: SessionUser, f: ChecksFilter) {
     db.billEvent.count({ where: eventWhere }),
     db.billEvent.count({ where: { ...inRange, flagged: true, reviewedAt: null } }),
     db.billRefund.groupBy({ by: ["requestedById"], where: inRange, _sum: { amount: true } }),
+    // Alerts still open show from every outlet, like requests.
+    listAlerts(user, shop.id, owner ? undefined : branch.id, f.from, f.to),
+    shop.cashShifts ? listShifts(user, { from: f.from, to: f.to, branchId: all ? undefined : branch.id }) : [],
   ]);
   const sumOf = (status: "PAID" | "VOID") => bills.find((b) => b.status === status);
   const paid = sumOf("PAID")?._sum.total ?? 0;
@@ -478,9 +521,15 @@ export async function billChecks(user: SessionUser, f: ChecksFilter) {
     to: f.to,
     branch: branch.name,
     multi: branches.length > 1,
-    controls: { on: shop.billControls, limitBps: shop.discountLimitBps },
+    owner,
+    me: user.id,
+    controls: { on: shop.billControls, limitBps: shop.discountLimitBps, managerLimit: shop.managerLimit, shifts: shop.cashShifts, alerts: shop.alertsOn, rules: alertRules(shop.alertRules) },
+    alerts: alerts.map((a) => ({ ...a, branch: branches.length > 1 ? branchName(a.branchId) : null })),
+    shifts: shifts.map((s) => ({ ...s, branch: branches.length > 1 ? branchName(s.branchId) : null })),
     pending: pending.map((r) => ({
       ...view(r),
+      /** Set when this person can't answer it (their own, or above their limit). */
+      blocked: whyNot(user, shop, r, r.bill?.total),
       reason: r.reason,
       by: r.requestedByName ?? "Staff",
       at: r.requestedAt.toISOString(),
@@ -520,6 +569,8 @@ export async function billChecks(user: SessionUser, f: ChecksFilter) {
         type: e.type,
         at: e.occurredAt.toISOString(),
         by: e.staffName ?? "Staff",
+        /** Something a manager did is checked by someone else. */
+        own: !owner && e.staffId === user.id,
         branch: branches.length > 1 ? branchName(e.branchId) : null,
         billId: e.billId,
         billNumber: e.billNumber,

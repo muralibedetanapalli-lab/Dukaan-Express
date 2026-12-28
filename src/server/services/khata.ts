@@ -6,6 +6,7 @@ import type { SessionUser } from "@/server/auth/session";
 import type { Prisma } from "@/generated/prisma/client";
 import { audit } from "./audit";
 import { billingScope } from "./branches";
+import { shiftForCash } from "./shifts";
 import { PAY_MODES, zBillKhata, zOptPhone, type BillKhata, type KhataPayMode } from "./khata-schema";
 export { zBillKhata, type BillKhata, type KhataPayMode };
 
@@ -147,6 +148,7 @@ export async function addKhataEntry(user: SessionUser, customerId: string, input
   if (!c) throw notFound("Customer");
   const delta = input.type === "CREDIT" ? input.amount : -input.amount;
   const entry = await db.$transaction(async (tx) => {
+    const shiftId = input.type === "PAYMENT" && input.paymentMode === "CASH" ? await shiftForCash(tx, user, shop, branchId) : null;
     const e = await tx.khataEntry.create({
       data: {
         shopId: shop.id,
@@ -159,6 +161,7 @@ export async function addKhataEntry(user: SessionUser, customerId: string, input
         note: input.note || null,
         createdById: user.id,
         createdByName: user.name,
+        shiftId,
       },
     });
     const u = await tx.khataCustomer.update({ where: { id: c.id }, data: { balance: { increment: delta } }, select: { balance: true } });
@@ -214,12 +217,12 @@ export async function resolveBillCustomer(shopId: string, k: BillKhata) {
 /** Inside the bill's transaction: the bill goes on khata, less anything paid now. */
 export async function postBillToKhata(
   tx: Prisma.TransactionClient,
-  a: { shopId: string; branchId: string | null; customerId: string; bill: { id: string; number: number; total: number }; businessDate: string; paidNow: number; paidMode: KhataPayMode; user: SessionUser },
+  a: { shopId: string; branchId: string | null; customerId: string; bill: { id: string; number: number; total: number }; businessDate: string; paidNow: number; paidMode: KhataPayMode; user: SessionUser; shiftId: string | null },
 ) {
   const base = { shopId: a.shopId, customerId: a.customerId, branchId: a.branchId, billId: a.bill.id, billNumber: a.bill.number, businessDate: a.businessDate, createdById: a.user.id, createdByName: a.user.name };
   await tx.khataEntry.create({ data: { ...base, type: "CREDIT", amount: a.bill.total } });
   const paid = Math.min(a.paidNow, a.bill.total);
-  if (paid > 0) await tx.khataEntry.create({ data: { ...base, type: "PAYMENT", amount: paid, paymentMode: a.paidMode, note: "Paid with the bill" } });
+  if (paid > 0) await tx.khataEntry.create({ data: { ...base, type: "PAYMENT", amount: paid, paymentMode: a.paidMode, note: "Paid with the bill", shiftId: a.shiftId } });
   await tx.khataCustomer.update({ where: { id: a.customerId }, data: { balance: { increment: a.bill.total - paid } } });
 }
 

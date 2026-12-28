@@ -40,7 +40,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
     return (
       <ShopChrome
         cashier
-        staff={{ bill: user.staffCanBill, stock: user.staffCanStock, wait: user.staffCanWait, kitchen: user.staffCanKitchen }}
+        staff={{ bill: user.staffCanBill, stock: user.staffCanStock, wait: user.staffCanWait, kitchen: user.staffCanKitchen, manage: user.staffCanManage }}
         shop={{
           id: shop.id,
           name: shop.name,
@@ -53,7 +53,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
         }}
         shops={[]}
         ownerName={user.name ?? "Cashier"}
-        plan={{ free: shop.plan === "FREE", inventory: shop.moduleInventory, accounts: shop.moduleAccounts, tables: shop.moduleTables, kitchen: shop.moduleKitchen, waiters: shop.moduleWaiters }}
+        plan={{ free: shop.plan === "FREE", inventory: shop.moduleInventory, accounts: shop.moduleAccounts, tables: shop.moduleTables, kitchen: shop.moduleKitchen, waiters: shop.moduleWaiters, shifts: shop.cashShifts }}
         branch={await branchFor(shop)}
       >
         {children}
@@ -106,6 +106,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
         tables: shop.moduleTables,
         kitchen: shop.moduleKitchen,
         waiters: shop.moduleWaiters,
+        shifts: shop.cashShifts,
         name: shop.plan === "PAID" ? undefined : planLabel(shop.plan),
       }}
       branch={await branchFor(shop)}

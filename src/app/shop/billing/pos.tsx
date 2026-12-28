@@ -38,6 +38,7 @@ import {
   type QueuedBill,
 } from "@/lib/pos/store";
 
+import { OpenShiftDialog } from "./shift/shift-dialogs";
 import { HoldDialog, type HoldNames } from "@/components/shop/hold-dialog";
 import type { HoldLine } from "@/lib/pos/hold";
 import type { HoldView } from "@/server/services/holds";
@@ -123,6 +124,9 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   const [charge, setCharge] = useState(false);
   const [checking, setChecking] = useState(false);
   const controls = ctx.shop.controls ?? NO_CONTROLS;
+  // Cash shifts on: staff open one first. (Missing in a context saved by an older version.)
+  const noShift = !!ctx.shift?.needed && !ctx.shift.openedAt;
+  const [openingShift, setOpeningShift] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [discount, setDiscount] = useState("");
   const [receipt, setReceipt] = useState<ReceiptBill | null>(null);
@@ -485,6 +489,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
 
   /** Checkout. For a table, look at its order again first: it may be billed already, or have new items. */
   async function openCharge() {
+    if (noShift && navigator.onLine) return setOpeningShift(true);
     if (tableOrder && navigator.onLine) {
       setChecking(true);
       try {
@@ -552,7 +557,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       ...(p.reason ? { adjustReason: p.reason } : {}),
       ...(p.approvalId ? { approvalId: p.approvalId } : {}),
       // "false" asks the server to hold this bill to the shop's rules, so only say it when this screen applied them.
-      ...(p.offline ? { offline: true } : controls.on ? { offline: false } : {}),
+      ...(p.offline ? { offline: true } : controls.on || ctx.shift ? { offline: false } : {}),
     };
     const nextQueue = [...loadQueue(shopId), bill];
     saveQueue(shopId, nextQueue);
@@ -726,6 +731,27 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
             </Button>
           )}
         </div>
+      )}
+      {noShift && (
+        <div className="flex items-center gap-2 rounded-xl border-2 border-sky-400 bg-sky-50 p-2 pl-3 text-sm text-sky-950 dark:bg-sky-950/40 dark:text-sky-100">
+          <span className="flex-1">{online ? "Open your shift before you bill." : "No shift is open. You can still bill; the bills will be marked for the owner."}</span>
+          {online && (
+            <Button size="sm" onClick={() => setOpeningShift(true)}>
+              Open shift
+            </Button>
+          )}
+        </div>
+      )}
+      {openingShift && (
+        <OpenShiftDialog
+          onClose={() => setOpeningShift(false)}
+          onOpened={(openedAt) => {
+            const next = { ...ctx, shift: ctx.shift && { ...ctx.shift, openedAt } };
+            setCtx(next);
+            saveContext(shopId, next);
+            setOpeningShift(false);
+          }}
+        />
       )}
       <HoldsBar rows={holds.rows} busy={holdBusy} onResume={(r) => void resume(r)} onAll={() => setHoldsOpen(true)} />
           <div className="flex items-center gap-2">
@@ -1439,10 +1465,10 @@ function ApprovalBox({
       </div>
       {needsOwner &&
         (offline ? (
-          <p className="font-medium text-amber-900 dark:text-amber-200">The owner can&apos;t be asked without internet. You can complete the bill; it will be marked for the owner to check.</p>
+          <p className="font-medium text-amber-900 dark:text-amber-200">Nobody can be asked without internet. You can complete the bill; it will be marked for the owner to check.</p>
         ) : pendingId ? (
           <p className="flex items-center gap-2 font-medium" role="status">
-            <Loader2 className="size-4 shrink-0 animate-spin" /> Waiting for the owner. They can approve in Billing → Bill checks.
+            <Loader2 className="size-4 shrink-0 animate-spin" /> Waiting for approval. The owner or a manager can answer in Billing → Bill checks.
           </p>
         ) : ask?.status === "APPROVED" ? (
           <p className="font-semibold text-emerald-700 dark:text-emerald-300" role="status">
@@ -1452,13 +1478,13 @@ function ApprovalBox({
           <>
             <p role="status">
               {ask?.status === "REJECTED"
-                ? `The owner declined${ask.decisionNote ? `: ${ask.decisionNote}` : "."}`
+                ? `${ask.decidedByName ?? "The owner"} declined${ask.decisionNote ? `: ${ask.decisionNote}` : "."}`
                 : removed.length > 0
-                  ? "The owner needs to approve this."
-                  : `Above ${limitBps / 100}%, the owner needs to approve.`}
+                  ? "This needs approval."
+                  : `Above ${limitBps / 100}%, this needs approval.`}
             </p>
             <Button type="button" size="sm" onClick={send} disabled={busy || reason.trim().length < 3}>
-              {busy && <Loader2 className="size-4 animate-spin" />} {ask?.status === "REJECTED" ? "Ask again" : "Ask the owner"}
+              {busy && <Loader2 className="size-4 animate-spin" />} {ask?.status === "REJECTED" ? "Ask again" : "Ask for approval"}
             </Button>
           </>
         ))}

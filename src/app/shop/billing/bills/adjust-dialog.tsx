@@ -60,7 +60,7 @@ export function AdjustDialog({ bill, type, owner, onClose, onDone }: { bill: B; 
             : {}),
         },
       });
-      toast.success(owner ? (refund ? `${formatINR(amount)} refunded on bill ${bill.number}` : `Bill ${bill.number} cancelled`) : "Sent to the owner");
+      toast.success(owner ? (refund ? `${formatINR(amount)} refunded on bill ${bill.number}` : `Bill ${bill.number} cancelled`) : "Sent for approval");
       onDone();
     } catch (e) {
       toast.error(errorMessage(e));
@@ -78,7 +78,7 @@ export function AdjustDialog({ bill, type, owner, onClose, onDone }: { bill: B; 
           </DialogTitle>
           <DialogDescription>
             {refund ? "The bill stays as it was printed. The refund is recorded next to it." : "It won't count in sales any more, and its items go back to stock."}
-            {!owner && " The owner has to approve it first."}
+            {!owner && " It has to be approved first."}
           </DialogDescription>
         </DialogHeader>
         {refund && (
@@ -166,7 +166,7 @@ export function AdjustDialog({ bill, type, owner, onClose, onDone }: { bill: B; 
           <Textarea id="adjust-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={refund ? "e.g. customer returned one item" : "e.g. billed twice"} rows={2} maxLength={200} />
         </div>
         <Button variant={refund ? "default" : "destructive"} disabled={busy || !ok} onClick={send}>
-          {busy && <Loader2 className="size-4 animate-spin" />} {owner ? (refund ? `Refund ${formatINR(amount)}` : "Cancel bill") : "Ask the owner"}
+          {busy && <Loader2 className="size-4 animate-spin" />} {owner ? (refund ? `Refund ${formatINR(amount)}` : "Cancel bill") : "Ask for approval"}
         </Button>
       </DialogContent>
     </Dialog>

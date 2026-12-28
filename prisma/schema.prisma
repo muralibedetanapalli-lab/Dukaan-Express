@@ -302,6 +302,12 @@ model Shop {
   /// Off: the same things are only recorded for the owner to look at.
   billControls        Boolean          @default(false)
   discountLimitBps    Int              @default(500) // discount staff can give without asking (500 = 5%)
+  managerLimit        Int              @default(50000) // paise a manager can approve off one bill; above it only the owner can
+  /// Cash shifts: staff open one with the cash in the drawer before billing, and count it when they finish.
+  cashShifts          Boolean          @default(false)
+  /// Alerts to the owner about unusual activity, with the shop's own thresholds (see src/lib/alerts.ts).
+  alertsOn            Boolean          @default(false)
+  alertRules          Json?
   /// Billing-only shops with more than one branch: the first branch's name (rows with no branchId belong to it).
   mainBranchName      String           @default("Main branch")
   transferSeq         Int              @default(0) // last stock transfer number issued
@@ -354,6 +360,9 @@ model Shop {
   billRequests     BillRequest[]
   billRefunds      BillRefund[]
   billEvents       BillEvent[]
+  cashShiftRows    CashShift[]
+  cashMoves        CashMove[]
+  alerts           ShopAlert[]
   menuItems        MenuItem[]
   stockCategories  StockCategory[]
   stockItems       StockItem[]
@@ -1460,6 +1469,7 @@ model ShopStaff {
   canStock    Boolean     @default(false) // inventory and transfers at their outlet (e.g. a central kitchen)
   canWait     Boolean     @default(false) // waiter: takes table orders and sends them to the kitchen
   canKitchen  Boolean     @default(false) // kitchen: sees and updates kitchen order tickets
+  canManage   Boolean     @default(false) // manager of their outlet: approves within the owner's limit, reviews shifts and alerts
   createdById String?
   createdAt   DateTime    @default(now())
 
@@ -1514,6 +1524,7 @@ model Bill {
   orderTotal      Int?
   /// Made while the device had no internet, so nobody could be asked first (null: bills from older app versions).
   madeOffline     Boolean?
+  shiftId         String? // the cashier's cash shift it was made in
   items           BillItem[]
   refunds         BillRefund[]
   requests        BillRequest[]
@@ -1522,6 +1533,7 @@ model Bill {
   @@unique([shopId, number])
   @@index([shopId, businessDate])
   @@index([branchId, businessDate])
+  @@index([shiftId])
 }
 
 model BillItem {
@@ -1558,8 +1570,10 @@ model ShopExpense {
   createdById String
   createdAt   DateTime    @default(now())
   deletedAt   DateTime?
+  shiftId     String? // paid from this cash shift's drawer
 
   @@index([shopId, date])
+  @@index([shiftId])
 }
 
 /// End-of-day close: the day's counter sales, expenses and the cash counted in the drawer.
@@ -1660,10 +1674,12 @@ model BillRefund {
   requestedById  String
   approvedById   String
   approvedByName String?
+  shiftId        String? // whose drawer the money came out of
   createdAt      DateTime    @default(now())
 
   @@index([shopId, businessDate])
   @@index([billId])
+  @@index([shiftId])
 }
 
 /// What happened around bills and tables, for the owner. Only the "reviewed" columns can be filled in later.
@@ -1695,6 +1711,89 @@ model BillEvent {
   @@index([shopId, businessDate])
   @@index([shopId, flagged, reviewedAt])
   @@index([billId])
+}
+
+/// One person's time at a cash drawer: what it started with, what should be in it, and what was counted.
+/// One open shift per person and outlet (partial unique index in the migration). A closed shift can only be reviewed.
+model CashShift {
+  id           String     @id @default(cuid())
+  shopId       String
+  shop         Shop       @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  branchId     String?
+  staffId      String
+  staffName    String?
+  clientRef    String // from the device: tapping twice opens one shift
+  openingCash  Int
+  openedAt     DateTime   @default(now())
+  closedAt     DateTime?
+  closedById   String?
+  closedByName String?
+  totals       Json? // what expectedCash was made of, frozen at close
+  expectedCash Int?
+  firstCount   Int? // the first count entered, before the difference was shown
+  countedCash  Int?
+  difference   Int? // counted less expected
+  reason       String?
+  reviewedAt   DateTime?
+  reviewedById String?
+  reviewedBy   String?
+  reviewNote   String?
+  moves        CashMove[]
+
+  @@unique([shopId, clientRef])
+  @@index([shopId, branchId, openedAt])
+  @@index([staffId, openedAt])
+}
+
+enum CashMoveType {
+  IN
+  OUT
+}
+
+/// Cash put into or taken out of a drawer other than for a bill (change from the bank, cash handed to the owner).
+model CashMove {
+  id        String       @id @default(cuid())
+  shopId    String
+  shop      Shop         @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  shiftId   String
+  shift     CashShift    @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  type      CashMoveType
+  amount    Int
+  reason    String
+  billId    String? // set when it's cash given back for a bill cancelled after its own shift closed
+  clientRef String
+  byId      String
+  byName    String?
+  createdAt DateTime     @default(now())
+
+  @@unique([shopId, clientRef])
+  @@index([shiftId])
+}
+
+/// Something unusual, by the shop's own thresholds: a reason to look, not a finding of wrongdoing.
+model ShopAlert {
+  id           String    @id @default(cuid())
+  shopId       String
+  shop         Shop      @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  branchId     String?
+  key          String // rule, day, outlet, person and level: raised once each
+  rule         String // see src/lib/alerts.ts
+  businessDate String
+  staffId      String?
+  staffName    String?
+  value        Int
+  threshold    Int
+  billId       String?
+  billNumber   Int?
+  shiftId      String?
+  createdAt    DateTime  @default(now())
+  reviewedAt   DateTime?
+  reviewedById String?
+  reviewedBy   String?
+  reviewNote   String?
+
+  @@unique([shopId, key])
+  @@index([shopId, reviewedAt, createdAt])
 }
 
 /// Billing-only restaurants, tiffin centres, cafes: what they sell (separate from the inventory of raw stock).
@@ -1914,10 +2013,12 @@ model KhataEntry {
   createdByName String?
   createdAt     DateTime       @default(now())
   deletedAt     DateTime?
+  shiftId       String? // payments: the cash shift that took the money
 
   @@index([customerId, createdAt])
   @@index([shopId, businessDate])
   @@index([billId])
+  @@index([shiftId])
 }
 
 // ───────────────────────────── Restaurant: tables, table orders, kitchen (KOT) ─────────────────────────────

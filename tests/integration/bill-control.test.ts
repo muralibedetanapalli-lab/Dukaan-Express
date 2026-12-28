@@ -125,7 +125,8 @@ describe("bill checks", () => {
     await updateBillingSettings(owner, { billControls: false });
     const r = await syncBills(cashier, [bill({ discount: 20000 }), bill({ discount: 1000 })]);
     expect(r.controls).toEqual({ on: false, limitBps: 500 });
-    expect((await events(shopId)).map((e) => e.flagged)).toEqual([true, true, true, false]);
+    expect((await events(shopId, "DISCOUNT")).map((e) => e.flagged)).toEqual([true, true, true, false]);
+    expect(await events(shopId, "RULES_CHANGED")).toHaveLength(1);
     const c = await billChecks(owner, { from: istDate(), to: istDate(), onlyFlagged: true });
     expect([c.toCheck, c.events.length]).toEqual([3, 3]);
     await reviewEvent(owner, c.events[0].id, "ok");
@@ -138,7 +139,7 @@ describe("bill checks", () => {
     const { owner, cashier, shopId } = r;
     const o1 = await table(r);
     const b = bill({ tableOrderId: o1, items: [dosas(r, 1), teas(r, 1)], adjustReason: "One dosa sent back" });
-    await expect(syncBills(cashier, [b])).rejects.toThrow(/owner's approval/);
+    await expect(syncBills(cashier, [b])).rejects.toThrow(/needs approval/);
     expect((await db.tableOrder.findUniqueOrThrow({ where: { id: o1 } })).status).toBe("OPEN");
     const a = await askApproval(cashier, { billClientId: b.clientId, clientRef: ref(), tableOrderId: o1, items: b.items, discount: 0, reason: "One dosa sent back" });
     expect(a).toMatchObject({ kind: "TABLE_LOWER", originalTotal: 14000, proposedTotal: 8000, amount: 6000 });

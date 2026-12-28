@@ -20,6 +20,12 @@ export const BILL_EVENTS = {
   REFUND: "Refund",
   REQUEST_REJECTED: "Request declined",
   DAY_RECLOSED: "Day close changed",
+  NO_SHIFT: "Bill made without an open shift",
+  SHIFT_DIFF: "Shift closed with a difference",
+  CASH_IN: "Cash put in the drawer",
+  CASH_OUT: "Cash taken out of the drawer",
+  ACCESS_CHANGED: "Staff access changed",
+  RULES_CHANGED: "Rules changed",
 } as const;
 export type BillEventType = keyof typeof BILL_EVENTS;
 

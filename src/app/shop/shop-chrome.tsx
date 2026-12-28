@@ -56,7 +56,7 @@ const MOBILE_SLOTS = 6;
 
 /** Paid modules the shop's plan doesn't include show a lock (their screens explain how to get them). */
 /** `name`: Free / Standard / Pro, shown as a link to the plan screen (absent for custom plans). */
-export type ShopPlanInfo = { free: boolean; inventory: boolean; accounts: boolean; tables?: boolean; kitchen?: boolean; waiters?: boolean; name?: string };
+export type ShopPlanInfo = { free: boolean; inventory: boolean; accounts: boolean; tables?: boolean; kitchen?: boolean; waiters?: boolean; shifts?: boolean; name?: string };
 const LOCKS: { href: string; key: "inventory" | "accounts" }[] = [
   { href: "/shop/stock", key: "inventory" },
   { href: "/shop/accounts", key: "accounts" },
@@ -66,7 +66,7 @@ const lockedBy = (plan: ShopPlanInfo, href: string) => LOCKS.some((l) => href.st
 type Link_ = { href: string; label: string; icon: (typeof ITEMS)["home"]["icon"]; exact?: boolean };
 /** Web sidebar: billing screens are listed in it instead of as tabs. */
 /** What an outlet staff login can open: billing, inventory (e.g. a central kitchen), or both. */
-export type StaffAccess = { bill: boolean; stock: boolean; wait?: boolean; kitchen?: boolean };
+export type StaffAccess = { bill: boolean; stock: boolean; wait?: boolean; kitchen?: boolean; manage?: boolean };
 
 /** Restaurant screens this person can open (owners see Waiters too). */
 function restaurantLinks(plan: ShopPlanInfo, who: "owner" | "counter" | "waiter" | "kitchen"): Link_[] {
@@ -82,7 +82,7 @@ const staffStock = (multiBranch: boolean): Link_[] => (multiBranch ? [{ ...ITEMS
 
 function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch: boolean, plan: ShopPlanInfo, staff: StaffAccess): { title?: string; items: Link_[] }[] {
   const billing = (owner: boolean, transfers = multiBranch && plan.inventory) =>
-    billingLinks(owner, ownMenu, transfers, plan.accounts).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
+    billingLinks({ owner, ownMenu, transfers, accounts: plan.accounts, manager: cashier && !!staff.manage, shifts: plan.shifts }).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
   if (cashier) {
     const stock = staff.stock && plan.inventory;
     const restaurant = restaurantLinks(plan, staff.bill ? "counter" : staff.wait ? "waiter" : staff.kitchen ? "kitchen" : "counter");
@@ -388,12 +388,12 @@ export function ShopChrome({
                 </Link>
               </Button>
             )}
-            {cashier ? (
+            {/* Managers get requests and alerts too. */}
+            {(!cashier || staff.manage) && <NotificationBell sound />}
+            {cashier && (
               <Button variant="ghost" size="sm" onClick={logout} className="md:hidden">
                 <LogOut className="size-4" /> <span className="hidden sm:inline">Log out</span>
               </Button>
-            ) : (
-              <NotificationBell sound />
             )}
           </div>
         </div>
@@ -457,6 +457,7 @@ export function ShopChrome({
 
 /** What a staff login is called in the header. */
 function staffRole(s: StaffAccess) {
+  if (s.manage) return "Manager";
   if (s.bill) return "Cashier";
   const parts = [s.wait && "Waiter", s.kitchen && "Kitchen", s.stock && "Store"].filter(Boolean);
   return parts.length ? parts.join(" / ") : "Staff";

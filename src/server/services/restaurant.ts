@@ -5,6 +5,7 @@ import { badRequest, conflict, forbidden, notFound } from "@/server/errors";
 import type { SessionUser } from "@/server/auth/session";
 import type { Prisma } from "@/generated/prisma/client";
 import { audit } from "./audit";
+import { raiseAlerts } from "./alerts";
 import { recordBillEvents, type BillEventInput } from "./bill-events";
 import { holdCode } from "@/lib/pos/hold";
 import { billingCatalog, istDate } from "./billing";
@@ -392,6 +393,7 @@ export async function changeOrderItem(user: SessionUser, orderId: string, itemId
       await recordBillEvents(tx, user, [takenOff("ITEM_CANCELLED")]);
       await audit(actorOf(user), "table_order.item_cancel", "TableOrder", orderId, { before: { item: item.name, quantity: item.quantity }, after: { reason: input.reason } }, tx);
     });
+    await raiseAlerts(order.shopId, order.branchId);
     return { ok: true };
   }
   if (left < item.quantity) {
@@ -402,6 +404,7 @@ export async function changeOrderItem(user: SessionUser, orderId: string, itemId
       if (r.count !== 1) throw conflict("This item just went to the kitchen. Refresh and try again.");
       await recordBillEvents(tx, user, [takenOff("ITEM_REMOVED")]);
     });
+    await raiseAlerts(order.shopId, order.branchId);
   } else await db.tableOrderItem.update({ where: { id: itemId }, data: { ...(input.quantity ? { quantity: Math.round(input.quantity * 1000) / 1000 } : {}), ...(input.note !== undefined ? { note: input.note || null } : {}) } });
   return { ok: true };
 }
@@ -506,6 +509,7 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
     }
     await audit(actorOf(user), "table_order.cancel", "TableOrder", orderId, { before: { table: order.tableName, items: order.items.length }, after: { reason: input.reason ?? null } }, tx);
   });
+  if (live.length) await raiseAlerts(order.shopId, order.branchId);
   return { ok: true };
 }
 

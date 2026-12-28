@@ -6,6 +6,7 @@ import type { SessionUser } from "@/server/auth/session";
 import type { HeldBill, Prisma } from "@/generated/prisma/client";
 import { billFingerprint, removedFromOrder } from "@/lib/bill-checks";
 import { holdCode, type HoldLine } from "@/lib/pos/hold";
+import { raiseAlerts } from "./alerts";
 import { recordBillEvents } from "./bill-events";
 import { heldLower } from "./billing";
 import { billingScope } from "./branches";
@@ -135,6 +136,7 @@ export async function saveHold(user: SessionUser, raw: HoldInput): Promise<HoldV
       if (r.count !== 1) throw changed(await tx.heldBill.findUniqueOrThrow({ where: { id: h.id } }));
       if (removed.length) await recordBillEvents(tx, user, [heldLower({ shopId: h.shopId, branchId: h.branchId, code: holdCode(h.number), name: h.name }, removed, null)]);
     });
+    if (removed.length) await raiseAlerts(h.shopId, h.branchId);
     return one(h.id);
   }
   // Kept on the device without internet: it belongs to the outlet it was made at.
@@ -223,5 +225,6 @@ export async function changeHold(user: SessionUser, id: string, input: z.infer<t
       ]);
     }
   });
+  if (input.action === "remove" && !h.tableOrderId) await raiseAlerts(h.shopId, h.branchId);
   return one(id);
 }

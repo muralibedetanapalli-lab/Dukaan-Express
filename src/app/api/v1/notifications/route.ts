@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { api } from "@/server/http";
+import type { Role } from "@/server/auth/jwt";
 import { db } from "@/server/db";
 
-const ALL_ROLES = ["CUSTOMER", "SHOP_OWNER", "SUPER_ADMIN", "REFERRER", "DEALER"] as ("CUSTOMER" | "SHOP_OWNER" | "SUPER_ADMIN" | "REFERRER" | "DEALER")[];
+const ALL_ROLES: Role[] = ["CUSTOMER", "SHOP_OWNER", "SUPER_ADMIN", "REFERRER", "DEALER", "CASHIER"];
 
 export const GET = api({ roles: ALL_ROLES }, async ({ user }) => {
   const [items, unread] = await Promise.all([
