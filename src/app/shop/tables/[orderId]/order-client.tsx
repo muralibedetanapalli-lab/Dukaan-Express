@@ -16,12 +16,16 @@ import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { logEvent } from "@/lib/pos/events";
 import { printKot, type KotPrint } from "@/lib/pos/kot";
+import { newClientId } from "@/lib/pos/store";
 import { cn } from "@/lib/utils";
+import type { HoldView } from "@/server/services/holds";
+import { HoldDialog } from "@/components/shop/hold-dialog";
 import type { OrderScreen, TableFloor } from "@/server/services/restaurant";
 
 type Item = OrderScreen["catalog"][number];
 type Draft = { key: string; item: Item; quantity: number; note: string };
 
+const itemsText = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
 const KOT_LABEL: Record<string, string> = { NEW: "Sent", PREPARING: "Cooking", READY: "Ready", SERVED: "Served", CANCELLED: "Cancelled" };
 const KOT_TONE: Record<string, string> = {
   NEW: "bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300",
@@ -44,7 +48,9 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [noteFor, setNoteFor] = useState<Draft | null>(null);
   const [cancelling, setCancelling] = useState<{ id: string; name: string } | null>(null);
-  const [dialog, setDialog] = useState<"move" | "waiter" | "cancel" | null>(null);
+  const [dialog, setDialog] = useState<"move" | "waiter" | "cancel" | "seats" | "hold" | null>(null);
+  /** Joined tables: where the next kitchen ticket goes ("" = the whole party). */
+  const [serveAt, setServeAt] = useState("");
   const [mobileTab, setMobileTab] = useState<"menu" | "order">("menu");
   const o = data.order;
   const kitchen = data.modules.kitchen;
@@ -98,7 +104,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
         saved = true;
       }
       if (kitchen) {
-        const r = await api<{ kot: KotPrint }>(`/shop/tables/orders/${o.id}/kot`, { method: "POST" });
+        const r = await api<{ kot: KotPrint }>(`/shop/tables/orders/${o.id}/kot`, { method: "POST", body: { tableId: o.tables.some((t) => t.id === serveAt) ? serveAt : null } });
         toast.success(`KOT ${r.kot.number} sent to the kitchen`, { action: { label: "Print", onClick: () => printKot(r.kot) } });
       } else toast.success("Added to the order");
       await refresh();
@@ -154,7 +160,8 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
   }
 
   const readyKots = o.kots.filter((k) => k.status === "READY");
-  const sendLabel = kitchen ? "Send to kitchen" : "Add to order";
+  const serveName = o.tables.length > 1 ? o.tables.find((t) => t.id === serveAt)?.name : null;
+  const sendLabel = kitchen ? `Send to kitchen${serveName ? ` for ${serveName}` : ""}` : "Add to order";
 
   const menu = (
     <Card className="gap-3 p-3">
@@ -267,9 +274,21 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
         <span className="text-muted-foreground">Order total</span>
         <span className="text-lg font-bold">{formatINR(o.total + draftTotal)}</span>
       </div>
+      {kitchen && o.tables.length > 1 && (
+        <div className="space-y-1">
+          <p className="text-xs font-semibold">Serve this ticket at</p>
+          <div className="flex flex-wrap gap-1.5">
+            {[{ id: "", name: "All tables" }, ...o.tables].map((t) => (
+              <Button key={t.id ?? t.name} type="button" size="sm" aria-pressed={serveAt === t.id} variant={serveAt === t.id ? "default" : "outline"} onClick={() => setServeAt(t.id ?? "")}>
+                {t.name}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
       <Button onClick={send} disabled={busy === "send" || (!draft.length && !unsentOnServer.length)} className="w-full">
         {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} {sendLabel}
-        {draft.length ? ` · ${draft.reduce((s, d) => s + d.quantity, 0)} items` : unsentOnServer.length ? ` · ${unsentOnServer.length} waiting` : ""}
+        {draft.length ? ` · ${itemsText(draft.reduce((s, d) => s + d.quantity, 0))}` : unsentOnServer.length ? ` · ${unsentOnServer.length} waiting` : ""}
       </Button>
       {data.me.counter && (
         <Button asChild variant="outline" className="w-full" disabled={!live.length || draft.length > 0}>
@@ -292,7 +311,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
         <div className="mr-auto min-w-0">
           <h1 className="truncate text-xl font-bold">{o.tableName}</h1>
           <p className="truncate text-xs text-muted-foreground">
-            {[o.guests ? `${o.guests} guests` : null, o.waiterName, `opened ${new Date(o.openedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`]
+            {[o.hold ? `On hold ${o.hold.code} ${o.hold.name}` : null, o.guests ? `${o.guests} guests` : null, o.waiterName, `opened ${new Date(o.openedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`]
               .filter(Boolean)
               .join(" · ")}
           </p>
@@ -304,7 +323,9 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {o.tableId && <DropdownMenuItem onClick={() => setDialog("move")}>Move to another table</DropdownMenuItem>}
+            {o.tableId && <DropdownMenuItem onClick={() => setDialog("seats")}>Guests and joined tables</DropdownMenuItem>}
+            <DropdownMenuItem onClick={() => setDialog("move")}>{o.tableId ? "Move to another table" : "Move to a table"}</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setDialog("hold")}>{o.hold ? "Change the hold name" : "Hold with a name"}</DropdownMenuItem>
             {data.me.counter && data.modules.waiters && <DropdownMenuItem onClick={() => setDialog("waiter")}>Change waiter</DropdownMenuItem>}
             {kitchen && o.kots.length > 0 && (
               <DropdownMenuItem
@@ -350,7 +371,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
           {draft.length > 0 && (
             <div className="sticky bottom-20 mt-3 md:hidden">
               <Button onClick={send} disabled={busy === "send"} className="h-12 w-full shadow-lg">
-                {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} {sendLabel} · {draft.reduce((s, d) => s + d.quantity, 0)} items ·{" "}
+                {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} {sendLabel} · {itemsText(draft.reduce((s, d) => s + d.quantity, 0))} ·{" "}
                 {formatINR(draftTotal)}
               </Button>
             </div>
@@ -378,6 +399,24 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
           busy={busy === "update"}
           onClose={() => setDialog(null)}
           onPick={(id) => update({ action: "waiter", waiterId: id === "none" ? null : id }, "Waiter changed")}
+        />
+      )}
+      {dialog === "seats" && <SeatsDialog o={o} counter={data.me.counter} busy={busy === "update"} onClose={() => setDialog(null)} onSave={(body, done) => update(body, done)} />}
+      {dialog === "hold" && (
+        <HoldDialog
+          initial={o.hold?.name ?? ""}
+          text="The order, its kitchen tickets and seats stay as they are. The counter finds it by this name."
+          onClose={() => setDialog(null)}
+          onHold={async (h) => {
+            try {
+              const r = await api<HoldView>("/shop/billing/holds", { body: { clientId: newClientId(), tableOrderId: o.id, ...h } });
+              toast.success(`${r.code} ${r.name} is on hold`);
+              setDialog(null);
+              await refresh();
+            } catch (e) {
+              toast.error(errorMessage(e));
+            }
+          }}
         />
       )}
       {cancelling && (
@@ -422,12 +461,12 @@ function MoveDialog({ orderId, current, busy, onClose, onMove }: { orderId: stri
       .then((f) => setTables(f.tables))
       .catch((e) => toast.error(errorMessage(e)));
   }, [orderId]);
-  const free = (tables ?? []).filter((t) => !t.order && t.id !== current);
+  const free = (tables ?? []).filter((t) => t.free > 0 && t.id !== current);
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Move to a free table</DialogTitle>
+          <DialogTitle>Move to</DialogTitle>
         </DialogHeader>
         {!tables ? (
           <Loader2 className="mx-auto size-5 animate-spin" />
@@ -438,10 +477,85 @@ function MoveDialog({ orderId, current, busy, onClose, onMove }: { orderId: stri
             {free.map((t) => (
               <Button key={t.id} variant="outline" disabled={busy} onClick={() => onMove(t.id, t.name)}>
                 {t.name}
+                <span className="text-xs text-muted-foreground">{t.parties.length ? `${t.free} free, shared` : `${t.seats} seats`}</span>
               </Button>
             ))}
           </div>
         )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** How many guests, and which tables they have. */
+function SeatsDialog({ o, counter, busy, onClose, onSave }: { o: OrderScreen["order"]; counter: boolean; busy: boolean; onClose: () => void; onSave: (body: Record<string, unknown>, done: string) => void }) {
+  const [guests, setGuests] = useState(o.guests ? String(o.guests) : "");
+  const [extra, setExtra] = useState(false);
+  const [tables, setTables] = useState<TableFloor["tables"] | null>(null);
+  useEffect(() => {
+    api<TableFloor>("/shop/tables")
+      .then((f) => setTables(f.tables))
+      .catch((e) => toast.error(errorMessage(e)));
+  }, []);
+  const free = (tables ?? []).filter((t) => !t.parties.length);
+  return (
+    <Dialog open onOpenChange={(x) => !x && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{o.tableName}</DialogTitle>
+        </DialogHeader>
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSave({ action: "guests", guests: guests ? Number(guests) : null, ...(extra ? { extra: true } : {}) }, "Guests changed");
+          }}
+        >
+          <Label htmlFor="party-guests">Guests</Label>
+          <div className="flex gap-2">
+            <Input id="party-guests" value={guests} onChange={(e) => setGuests(e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 2))} inputMode="numeric" placeholder="Whole table" className="w-32" />
+            <Button type="submit" variant="outline" disabled={busy || guests === (o.guests ? String(o.guests) : "")}>
+              Save
+            </Button>
+          </div>
+          {counter && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={extra} onChange={(e) => setExtra(e.target.checked)} className="size-4 accent-primary" /> Extra chairs added
+            </label>
+          )}
+        </form>
+        {o.tables.length > 1 && (
+          <div className="space-y-1">
+            <p className="text-sm font-semibold">Joined tables</p>
+            {o.tables.map((t) => (
+              <div key={t.id ?? t.name} className="flex items-center justify-between rounded-lg border p-2 text-sm">
+                <span>
+                  <b>{t.name}</b> · {t.seats} seats
+                </span>
+                <Button variant="ghost" size="sm" disabled={busy || !t.id} onClick={() => onSave({ action: "unjoin", tableId: t.id }, `${t.name} is free`)}>
+                  Give back
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="space-y-1">
+          <p className="text-sm font-semibold">Join a free table</p>
+          {!tables ? (
+            <Loader2 className="size-5 animate-spin" />
+          ) : free.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No free tables right now.</p>
+          ) : (
+            <div className="grid grid-cols-3 gap-2">
+              {free.map((t) => (
+                <Button key={t.id} variant="outline" disabled={busy} onClick={() => onSave({ action: "join", tableIds: [t.id] }, `${t.name} joined`)}>
+                  <Plus className="size-3" /> {t.name} · {t.seats}
+                </Button>
+              ))}
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">Joined tables share one order and one bill.</p>
+        </div>
       </DialogContent>
     </Dialog>
   );

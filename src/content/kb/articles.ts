@@ -54,7 +54,8 @@ Use **Cancel bill** only when the whole bill was a mistake.
 
 - Discounts, refunds and cancelled bills
 - Items removed from a table's order, and kitchen items cancelled with the reason
-- Bills on hold that were removed, and bills cleared before saving
+- Bills on hold that were removed or lowered, and bills cleared before saving
+- Trying to bill the same held bill twice
 - Bills printed again (the paper says **DUPLICATE COPY**)
 - Trying to bill the same table twice
 - A day's cash count that was changed later
@@ -129,7 +130,13 @@ Kiranas can sell loose items by **kg, g, litre or ml** (set the item's unit in I
 
 ## Hold a bill
 
-Customer still deciding? Tap **Hold** to put the bill aside and serve the next customer. Held bills wait at the top of the screen: tap one to **resume** it.
+Customer still deciding? Tap **Hold** to put the bill aside and serve the next customer. Give it a name to find it by (or just press Enter). It gets a number, **H001**, **H002**…
+
+- Held bills are at the top of the screen on **every counter** of the outlet. Tap one to **resume** it, or tap **All** to search by number, name, mobile or table.
+- Hold it again and it keeps its number. Complete the bill and it leaves the list.
+- If a bill is open on another counter, you'll see whose. **Open here instead** takes it over. A held bill can only be billed once.
+- **No internet?** The bill is held on this device and gets its number when the internet is back.
+- Removing a held bill is recorded for the owner in [Bill checks](kb:bill-checks).
 
 ## Without internet
 
@@ -319,13 +326,39 @@ Each outlet has its own tables.
 
 For a parcel, tap **Takeaway** on the Tables screen.
 
+## Share a table
+
+Different guests can sit at the same table, each with their own order, kitchen tickets and bill.
+
+1. Choose the **number of guests** when you open the table. Three guests at a 6-seat table leave 3 seats free.
+2. Tap **Party · 3 free** under the table to seat the next guests.
+3. The parties become **T7-A**, **T7-B**, **T7-C**, on screen and on kitchen tickets. Tap a party to add items or bill it.
+
+When a party's bill is saved, only its seats become free. Leave the number of guests empty to give one party the whole table.
+
+## Join tables for a big party
+
+1. Open a free table and enter the guests, e.g. **20**. If they don't fit, choose more tables under **Join more tables**.
+2. The party is **T2+T3+T4**, with one order and one bill.
+3. Before you send to the kitchen, choose the table the food goes to. The ticket says **T3 (T2+T3+T4)**.
+
+To add or give back a table later, open the order and choose **⋮ → Guests and joined tables**. Only free tables can be joined. The counter or owner can also seat more guests than there are seats (**extra chairs**).
+
+## Hold a table's order
+
+From **⋮ → Hold with a name**, or **Hold** on the bill. The order, tickets and seats stay as they are; the counter finds it by its number or name.
+
+## If guests stay after paying
+
+Normally a table is free as soon as it's billed. The owner can change this in **Set up tables**: turn off **Free the table when it's billed**, and the table shows **Paid** until someone taps it and chooses **Guests left**.
+
 Without the Kitchen KOT module, the button is **Add to order** and there's no kitchen screen.
 
 ## On the Tables screen
 
 - **Free** tables have a dashed border. A **green** table has a running order with its total, time open, guests and waiter.
 - A table that **flashes amber** has food ready to serve.
-- Tap a running table to open its order. From **⋮** you can **move** it to a free table, change the waiter (counter) or cancel it (counter, with a reason once food was sent).
+- Tap a running table to open its order. From **⋮** you can **move** it to a table with room, change the waiter (counter) or cancel it (counter, with a reason once food was sent).
 
 ## The kitchen screen
 
@@ -338,7 +371,7 @@ Without the Kitchen KOT module, the button is **Add to order** and there's no ki
 
 ## Bill a table
 
-At the counter, open the table and tap **Bill**. The billing screen opens with the table's items: collect the payment as usual (cash, UPI, card or khata). When the bill is saved, the table becomes free.
+At the counter, open the table and tap **Bill**. The billing screen opens with the table's items: collect the payment as usual (cash, UPI, card or khata). When the bill is saved, the party's seats become free.
 
 ## Waiters
 

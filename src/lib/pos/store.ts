@@ -24,6 +24,8 @@ export type QueuedBill = {
   customerPhone: string | null;
   /** Billing a table's running order: the server closes the order when this bill syncs. */
   tableOrderId?: string | null;
+  /** It was on hold: the server closes the hold with this bill. */
+  holdId?: string | null;
   /** Why there's a discount or a table's bill is below its order, and the owner's approval for it. */
   adjustReason?: string | null;
   approvalId?: string | null;
@@ -89,7 +91,27 @@ export const istToday = () =>
 export const newClientId = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
-/** Bills put on hold at the counter (cart saved to serve the next customer). Per shop and branch, on this device only. */
-export type HeldBill<L = unknown> = { id: string; heldAt: string; lines: L[]; discount: string; label: string };
+/**
+ * Bills put on hold here that the server doesn't have yet (no internet, or made by an older version of the app). They
+ * move to the server as soon as they can, and get their number there. Per shop and branch.
+ */
+export type HeldBill<L = unknown> = {
+  id: string;
+  heldAt: string;
+  lines: L[];
+  discount: string;
+  label: string;
+  name?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  branchId?: string | null;
+  /** Put back after being resumed: the hold on the server it belongs to. */
+  serverId?: string | null;
+  serverVersion?: number;
+};
 export const loadHeld = <L>(key: string) => read<HeldBill<L>[]>(k(key, "held"), []);
-export const saveHeld = <L>(key: string, held: HeldBill<L>[]) => write(k(key, "held"), held.slice(0, 20));
+export const saveHeld = <L>(key: string, held: HeldBill<L>[]) => write(k(key, "held"), held);
+
+/** The outlet's holds as last seen, so the ones made here can be billed without internet. */
+export const loadServerHolds = <H>(key: string) => read<H[]>(k(key, "holds"), []);
+export const saveServerHolds = <H>(key: string, holds: H[]) => write(k(key, "holds"), holds);

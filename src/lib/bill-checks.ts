@@ -11,6 +11,8 @@ export const BILL_EVENTS = {
   ORDER_CANCELLED: "Table order cancelled",
   KOT_PRINT: "Kitchen ticket printed by hand",
   HELD_REMOVED: "Bill on hold removed",
+  HELD_LOWER: "Bill on hold lowered",
+  HOLD_DUPLICATE: "Tried to bill a held bill twice",
   CART_CLEARED: "Bill cleared before saving",
   BILL_DROPPED: "Unsaved bill removed",
   REPRINT: "Bill printed again",

@@ -8,6 +8,7 @@ import { zPhone } from "@/server/http";
 import type { BillPayment, Prisma } from "@/generated/prisma/client";
 import { billFingerprint, overDiscountLimit, removedFromOrder } from "@/lib/bill-checks";
 import { unitLabel } from "@/lib/format";
+import { holdCode, type HoldLine } from "@/lib/pos/hold";
 import { audit } from "./audit";
 import { recordBillEvents, type BillEventInput } from "./bill-events";
 import { activeShopFor, createInventory, zInventoryInput } from "./inventory";
@@ -16,6 +17,7 @@ import { billingScope } from "./branches";
 import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, reverseBillOnKhata } from "./khata";
 import { zBillKhata } from "./khata-schema";
 import { requireModule, requireStaffRoom } from "./plan";
+import { freeSeats } from "./seating";
 import { requireBilling, STAFF_ACCESS, type StaffAccessKind } from "./staff-access";
 import { sendWelcome } from "./welcome";
 
@@ -246,6 +248,8 @@ export const zBill = z.object({
   khata: zBillKhata.nullable().optional(),
   /** Billing a table's running order (Table management): the order closes when this bill is saved. */
   tableOrderId: z.string().max(40).nullable().optional(),
+  /** It was on hold: the hold closes with this bill, and can't be billed again. */
+  holdId: z.string().max(40).nullable().optional(),
   /** Why there's a discount, or why a table's bill is below its order. */
   adjustReason: z.string().trim().max(200).nullable().optional(),
   /** The owner's approval for it (see bill-control.ts). */
@@ -304,7 +308,15 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
       ]);
       throw conflict(alreadyBilled(table.tableName, table.billedBy.number));
     }
+    const hold = b.holdId ? await holdForBill(shop.id, b.holdId) : null;
+    if (hold?.billedBy) {
+      await recordBillEvents(db, user, [
+        { shopId: shop.id, branchId: billBranch, type: "HOLD_DUPLICATE", billId: hold.billedBy.id, billNumber: hold.billedBy.number, amount: subtotal - b.discount, flagged: true, clientRef: `dup-${b.clientId}`, details: { hold: hold.code, name: hold.name, lines } },
+      ]);
+      throw conflict(alreadyBilled(`${hold.code} ${hold.name}`, hold.billedBy.number));
+    }
     const check = await checkBill(user, shop, b, lines, subtotal, table);
+    const lowered = hold && !hold.tableOrderId ? removedFromOrder(hold.lines, lines) : [];
     // Khata bills: find (or add) the customer first, so a new customer made offline is created once.
     const khata = b.paymentMode === "CREDIT" && b.khata ? b.khata : null;
     const kCustomer = khata ? await resolveBillCustomer(shop.id, khata) : null;
@@ -342,7 +354,12 @@ export async function syncBills(user: SessionUser, bills: BillInput[]) {
           await postBillToKhata(tx, { shopId: shop.id, branchId: billBranch, customerId: kCustomer.id, bill, businessDate: bill.businessDate, paidNow: khata.paidNow, paidMode: khata.paidMode, user });
         }
         // A table's order billed at the counter: close it (and its kitchen tickets).
-        if (table) await closeTableOrder(tx, table, bill.id);
+        if (table) await closeTableOrder(tx, table, bill.id, shop.tableFreeOnBill);
+        if (hold && !hold.tableOrderId) {
+          const closed = await tx.heldBill.updateMany({ where: { id: hold.id, billId: hold.billId }, data: { status: "BILLED", billId: bill.id, closedAt: new Date(), version: { increment: 1 } } });
+          if (closed.count !== 1) throw conflict(`${hold.code} ${hold.name} was just billed on another device`);
+          if (lowered.length) await recordBillEvents(tx, user, [heldLower({ ...hold, shopId: shop.id, branchId: billBranch }, lowered, { id: bill.id, number: bill.number })]);
+        }
         await recordBillEvents(tx, user, check.events.map((e) => ({ ...e, shopId: shop.id, branchId: billBranch, billId: bill.id, billNumber: bill.number, tableOrderId: table?.id ?? null, occurredAt: billedAt })));
         if (check.approvalId) {
           const used = await tx.billRequest.updateMany({ where: { id: check.approvalId, usedAt: null }, data: { usedAt: new Date(), billId: bill.id } });
@@ -404,11 +421,33 @@ async function tableForBill(shopId: string, orderId: string) {
 }
 type TableForBill = NonNullable<Awaited<ReturnType<typeof tableForBill>>>;
 
-async function closeTableOrder(tx: Prisma.TransactionClient, table: TableForBill, billId: string) {
+/** The hold a bill came from, and the live bill it already has (if any). */
+async function holdForBill(shopId: string, id: string) {
+  const h = await db.heldBill.findFirst({ where: { id, shopId } });
+  if (!h) return null;
+  const billedBy = h.billId ? await db.bill.findFirst({ where: { id: h.billId, status: "PAID" }, select: { id: true, number: true } }) : null;
+  return { id: h.id, code: holdCode(h.number), name: h.name, tableOrderId: h.tableOrderId, billId: h.billId, billedBy, lines: h.lines as HoldLine[] };
+}
+
+/** Items taken off a bill that had been on hold, for the owner to see. */
+export const heldLower = (h: { shopId: string; branchId: string | null; code: string; name: string }, removed: ReturnType<typeof removedFromOrder>, bill: { id: string; number: number } | null): BillEventInput => ({
+  shopId: h.shopId,
+  branchId: h.branchId,
+  type: "HELD_LOWER",
+  billId: bill?.id ?? null,
+  billNumber: bill?.number ?? null,
+  amount: removed.reduce((s, r) => s + r.amount, 0),
+  details: { hold: h.code, name: h.name, removed },
+});
+
+async function closeTableOrder(tx: Prisma.TransactionClient, table: TableForBill, billId: string, freeTable: boolean) {
   // Matching on the bill it had before means only one of two devices billing at the same moment gets through.
   const closed = await tx.tableOrder.updateMany({ where: { id: table.id, status: table.status, billId: table.billId }, data: { status: "BILLED", billId, closedAt: new Date() } });
   if (closed.count !== 1) throw conflict(`${table.tableName} was just billed or changed on another device`);
   await tx.kot.updateMany({ where: { orderId: table.id, status: { in: ["NEW", "PREPARING", "READY"] } }, data: { status: "SERVED", servedAt: new Date() } });
+  await tx.heldBill.updateMany({ where: { tableOrderId: table.id, status: { in: ["HELD", "OPEN"] } }, data: { status: "BILLED", billId, closedAt: new Date(), version: { increment: 1 } } });
+  // Paying and leaving are two things: the shop decides whether the table waits for "Guests left".
+  if (freeTable) await freeSeats(tx, table.id);
 }
 
 /**

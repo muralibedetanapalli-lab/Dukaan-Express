@@ -6,9 +6,11 @@ import type { SessionUser } from "@/server/auth/session";
 import type { Prisma } from "@/generated/prisma/client";
 import { audit } from "./audit";
 import { recordBillEvents, type BillEventInput } from "./bill-events";
+import { holdCode } from "@/lib/pos/hold";
 import { billingCatalog, istDate } from "./billing";
 import { billingScope } from "./branches";
 import { hasModule, requireModule } from "./plan";
+import { freeSeats, joinTables, lockTables, resizeParty, seatParty, unjoinTable } from "./seating";
 import { canBill, canKitchen, requireKitchen, requireWaiter } from "./staff-access";
 
 /**
@@ -92,9 +94,23 @@ export async function removeTable(user: SessionUser, id: string) {
   const { shop } = await tableScope(user);
   const t = await db.diningTable.findFirst({ where: { id, shopId: shop.id, deletedAt: null } });
   if (!t) throw notFound("Table");
-  if (await db.tableOrder.count({ where: { tableId: id, status: "OPEN" } })) throw conflict(`${t.name} has an open order. Bill or move it first.`);
-  await db.diningTable.update({ where: { id }, data: { deletedAt: new Date() } });
+  await db.$transaction(async (tx) => {
+    await lockTables(tx, { shopId: shop.id, branchId: t.branchId }, [id]);
+    if (await tx.tableSeating.count({ where: { tableId: id, endedAt: null } })) throw conflict(`${t.name} has guests. Bill or move them first.`);
+    await tx.diningTable.update({ where: { id }, data: { deletedAt: new Date() } });
+  });
   await audit(actorOf(user), "table.remove", "DiningTable", id, { before: { name: t.name } });
+  return { ok: true };
+}
+
+export const zTableRules = z.object({ freeOnBill: z.boolean() });
+
+/** Owner: is a table free as soon as it's billed, or only when someone taps "Guests left"? */
+export async function setTableRules(user: SessionUser, input: z.infer<typeof zTableRules>) {
+  if (!isOwner(user)) throw forbidden("Only the shop owner can change this");
+  const { shop } = await tableScope(user);
+  await db.shop.update({ where: { id: shop.id }, data: { tableFreeOnBill: input.freeOnBill } });
+  await audit(actorOf(user), "table.rules", "Shop", shop.id, { before: { freeOnBill: shop.tableFreeOnBill }, after: input });
   return { ok: true };
 }
 
@@ -103,6 +119,8 @@ export async function removeTable(user: SessionUser, id: string) {
 const orderInclude = {
   items: { orderBy: { createdAt: "asc" } },
   kots: { orderBy: { number: "asc" }, select: { id: true, number: true, status: true, createdAt: true, readyAt: true } },
+  seatings: { where: { endedAt: null }, orderBy: [{ main: "desc" }, { startedAt: "asc" }, { tableName: "asc" }], select: { tableId: true, tableName: true, seats: true } },
+  holds: { where: { status: { in: ["HELD", "OPEN"] } }, select: { id: true, number: true, name: true } },
 } satisfies Prisma.TableOrderInclude;
 type OrderRow = Prisma.TableOrderGetPayload<{ include: typeof orderInclude }>;
 
@@ -115,6 +133,8 @@ function shapeOrder(o: OrderRow) {
     id: o.id,
     tableId: o.tableId,
     tableName: o.tableName,
+    tables: o.seatings.map((s) => ({ id: s.tableId, name: s.tableName, seats: s.seats })),
+    hold: o.holds[0] ? { id: o.holds[0].id, code: holdCode(o.holds[0].number), name: o.holds[0].name } : null,
     guests: o.guests,
     waiterId: o.waiterId,
     waiterName: o.waiterName,
@@ -147,17 +167,36 @@ export type TableOrderView = ReturnType<typeof shapeOrder>;
 /** The floor: every table with its open order (if any), takeaway orders, and who can be picked as waiter. */
 export async function tableFloor(user: SessionUser) {
   const { shop, branch } = await tableScope(user);
-  const [tables, open, waiters] = await Promise.all([
+  const load = () => Promise.all([
     db.diningTable.findMany({ where: { shopId: shop.id, branchId: branch.id, deletedAt: null }, orderBy: [{ area: "asc" }, { sortOrder: "asc" }, { name: "asc" }] }),
-    db.tableOrder.findMany({ where: { shopId: shop.id, branchId: branch.id, status: "OPEN" }, include: orderInclude, orderBy: { openedAt: "asc" } }),
+    // Billed parties that are still sitting there keep their seats too.
+    db.tableOrder.findMany({
+      where: { shopId: shop.id, branchId: branch.id, OR: [{ status: "OPEN" }, { status: "BILLED", seatings: { some: { endedAt: null } } }] },
+      include: orderInclude,
+      orderBy: { openedAt: "asc" },
+    }),
     waiterChoices(shop.id, branch.id),
   ]);
-  const byTable = new Map(open.filter((o) => o.tableId).map((o) => [o.tableId!, o]));
+  let [tables, open, waiters] = await load();
+  // Opened by the app's previous version while it was being updated: such an order has no seats yet.
+  const unseated = open.filter((o) => o.status === "OPEN" && o.tableId && !o.seatings.length && tables.some((t) => t.id === o.tableId));
+  if (unseated.length) {
+    await db.tableSeating.createMany({
+      skipDuplicates: true,
+      data: unseated.map((o) => ({ id: `seat_${o.id}`, shopId: shop.id, orderId: o.id, tableId: o.tableId, tableName: o.tableName, seats: o.guests ?? tables.find((t) => t.id === o.tableId)!.seats, startedAt: o.openedAt })),
+    });
+    [tables, open, waiters] = await load();
+  }
+  const at = (tableId: string) => open.filter((o) => o.seatings.some((s) => s.tableId === tableId));
   const summary = (o: OrderRow) => {
     const v = shapeOrder(o);
     return {
       id: v.id,
       tableName: v.tableName,
+      tables: v.tables,
+      hold: v.hold,
+      /** Billed, but the guests haven't left. */
+      paid: v.status === "BILLED",
       guests: v.guests,
       waiterId: v.waiterId,
       waiterName: v.waiterName,
@@ -174,7 +213,12 @@ export async function tableFloor(user: SessionUser) {
     branch: { id: branch.id, name: branch.name },
     modules: { kitchen: hasModule(shop, "kitchen"), waiters: hasModule(shop, "waiters") },
     me: { id: user.id, name: user.name ?? "", owner: isOwner(user), counter: canBill(user), waiter: !canBill(user) },
-    tables: tables.map((t) => ({ id: t.id, name: t.name, area: t.area, seats: t.seats, order: byTable.has(t.id) ? summary(byTable.get(t.id)!) : null })),
+    freeOnBill: shop.tableFreeOnBill,
+    tables: tables.map((t) => {
+      const parties = at(t.id).map(summary);
+      const used = parties.reduce((s, p) => s + (p.tables.find((x) => x.id === t.id)?.seats ?? 0), 0);
+      return { id: t.id, name: t.name, area: t.area, seats: t.seats, free: Math.max(0, t.seats - used), parties, order: parties[0] ?? null };
+    }),
     takeaway: open.filter((o) => !o.tableId).map(summary),
     waiters,
   };
@@ -218,6 +262,12 @@ export type OrderScreen = Awaited<ReturnType<typeof getOrder>>;
 export const zOpenOrder = z.object({
   /** null = takeaway (no table). */
   tableId: z.string().max(40).nullable(),
+  /** Sit next to the guests already at this table. Without it a taken table is refused, so two people opening it for the same guests make one order. */
+  share: z.boolean().optional(),
+  /** More tables for a big party, joined to the first. */
+  joinIds: z.array(z.string().max(40)).max(20).optional(),
+  /** Counter or owner: seat more guests than there are seats (extra chairs). */
+  extra: z.boolean().optional(),
   guests: z.number().int().min(1).max(99).nullable().optional(),
   /** Owners and the counter can assign a waiter; a waiter's own orders are theirs. */
   waiterId: z.string().max(40).nullable().optional(),
@@ -226,43 +276,36 @@ export const zOpenOrder = z.object({
 
 export async function openOrder(user: SessionUser, input: z.infer<typeof zOpenOrder>) {
   const { shop, branch } = await tableScope(user);
-  let tableName = "Takeaway";
-  if (input.tableId) {
-    const t = await db.diningTable.findFirst({ where: { id: input.tableId, shopId: shop.id, branchId: branch.id, deletedAt: null } });
-    if (!t) throw notFound("Table");
-    tableName = t.name;
-  }
+  const extra = extraSeats(user, input.extra);
   const waiter = await resolveWaiter(user, shop.id, branch.id, input.waiterId);
-  try {
-    const o = await db.$transaction(
-      async (tx) => {
-        if (input.tableId) {
-          const busy = await tx.tableOrder.findFirst({ where: { tableId: input.tableId, status: "OPEN" }, select: { id: true } });
-          if (busy) throw conflict(`${tableName} already has an open order`);
-        }
-        return tx.tableOrder.create({
-          data: {
-            shopId: shop.id,
-            branchId: branch.id,
-            tableId: input.tableId,
-            tableName,
-            guests: input.guests ?? null,
-            waiterId: waiter?.id ?? null,
-            waiterName: waiter?.name ?? null,
-            note: input.note || null,
-            openedById: user.id,
-          },
-        });
+  const id = await db.$transaction(async (tx) => {
+    // Two phones wanting the same seats: the second waits here, then sees what's left.
+    const tables = input.tableId ? await lockTables(tx, { shopId: shop.id, branchId: branch.id }, [input.tableId, ...(input.joinIds ?? [])]) : [];
+    const o = await tx.tableOrder.create({
+      data: {
+        shopId: shop.id,
+        branchId: branch.id,
+        tableId: input.tableId,
+        tableName: tables[0]?.name ?? "Takeaway",
+        guests: input.guests ?? null,
+        waiterId: waiter?.id ?? null,
+        waiterName: waiter?.name ?? null,
+        note: input.note || null,
+        openedById: user.id,
       },
-      { isolationLevel: "Serializable" },
-    );
-    return { id: o.id };
-  } catch (e) {
-    // Two phones opening the same table at once: one wins.
-    if (e instanceof Error && /could not serialize|40001|write conflict/i.test(e.message)) throw conflict(`${tableName} was just opened on another device`);
-    throw e;
-  }
+    });
+    if (tables.length && !input.share && (await tx.tableSeating.count({ where: { tableId: tables[0].id, endedAt: null } }))) throw conflict(`${tables[0].name} already has an open order`);
+    if (tables.length) await seatParty(tx, { shopId: shop.id, orderId: o.id, tables, guests: input.guests ?? null, extra });
+    if (tables.length > 1 || extra) await audit(actorOf(user), "table_order.open", "TableOrder", o.id, { after: { tables: tables.map((t) => t.name), guests: input.guests ?? null, extraChairs: extra } }, tx);
+    return o.id;
+  });
+  return { id };
 }
+
+const extraSeats = (user: SessionUser, wanted: boolean | undefined) => {
+  if (wanted && !canBill(user)) throw forbidden("Ask the counter or the owner to add chairs");
+  return !!wanted;
+};
 
 async function resolveWaiter(user: SessionUser, shopId: string, branchId: string | null, waiterId: string | null | undefined) {
   if (!canBill(user)) return { id: user.id, name: user.name ?? "Waiter" }; // a waiter takes their own orders
@@ -364,8 +407,11 @@ export async function changeOrderItem(user: SessionUser, orderId: string, itemId
 }
 
 export const zOrderUpdate = z.object({
-  action: z.enum(["move", "waiter", "guests", "cancel"]),
+  /** move: to another table (all of the party). join / unjoin: add or give back a table. left: billed guests got up. */
+  action: z.enum(["move", "join", "unjoin", "waiter", "guests", "left", "cancel"]),
   tableId: z.string().max(40).nullable().optional(),
+  tableIds: z.array(z.string().max(40)).min(1).max(20).optional(),
+  extra: z.boolean().optional(),
   waiterId: z.string().max(40).nullable().optional(),
   guests: z.number().int().min(1).max(99).nullable().optional(),
   reason: z.string().trim().max(200).optional(),
@@ -373,28 +419,64 @@ export const zOrderUpdate = z.object({
 
 export async function updateOrder(user: SessionUser, orderId: string, input: z.infer<typeof zOrderUpdate>) {
   const { shop, branch, order } = await ownOrder(user, orderId);
-  requireOpen(order);
-  if (input.action === "guests") {
-    await db.tableOrder.update({ where: { id: orderId }, data: { guests: input.guests ?? null } });
+  if (input.action === "left") {
+    if (order.status === "OPEN") throw conflict("This order isn't billed yet. Bill or cancel it first.");
+    await freeSeats(db, orderId);
+    await audit(actorOf(user), "table_order.left", "TableOrder", orderId, { after: { table: order.tableName } });
     return { ok: true };
+  }
+  requireOpen(order);
+  const extra = extraSeats(user, input.extra);
+  /**
+   * Change where a party sits. Tables are locked first (always before the order, so two changes can't block each
+   * other), then the order, which may have been billed or moved meanwhile.
+   */
+  const reseat = (more: string[], change: (tx: Prisma.TransactionClient, tables: Awaited<ReturnType<typeof lockTables>>) => Promise<unknown>, what: string, after: object) =>
+    db.$transaction(async (tx) => {
+      const mine = order.seatings.map((s) => s.tableId).filter((x): x is string => !!x);
+      const tables = await lockTables(tx, { shopId: shop.id, branchId: order.branchId }, [...mine, ...more]);
+      const [now] = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text AS "status" FROM "TableOrder" WHERE "id" = ${orderId} FOR UPDATE`;
+      requireOpen(now);
+      const seats = await tx.tableSeating.findMany({ where: { orderId, endedAt: null }, select: { tableId: true } });
+      if (seats.length !== order.seatings.length || seats.some((s) => s.tableId && !mine.includes(s.tableId))) throw conflict("This party was just moved on another device. Refresh and try again.");
+      await change(tx, tables);
+      const { tableName } = await tx.tableOrder.findUniqueOrThrow({ where: { id: orderId }, select: { tableName: true } });
+      await audit(actorOf(user), `table_order.${what}`, "TableOrder", orderId, { before: { table: order.tableName, guests: order.guests }, after: { table: tableName, extraChairs: extra, ...after } }, tx);
+      return { ok: true, tableName };
+    });
+  if (input.action === "guests") {
+    const guests = input.guests ?? null;
+    return reseat([], async (tx, tables) => {
+      await resizeParty(tx, { orderId, tables, guests, extra });
+      await tx.tableOrder.update({ where: { id: orderId }, data: { guests } });
+    }, "guests", { guests });
+  }
+  if (input.action === "join") {
+    const ids = input.tableIds ?? (input.tableId ? [input.tableId] : []);
+    if (!ids.length) throw badRequest("Choose a table");
+    if (!order.seatings.length) throw badRequest("Move this order to a table first");
+    return reseat(ids, (tx, tables) => joinTables(tx, { shopId: shop.id, orderId, tables: tables.filter((t) => ids.includes(t.id)) }), "join", {});
+  }
+  if (input.action === "unjoin") {
+    if (!input.tableId) throw badRequest("Choose a table");
+    const tableId = input.tableId;
+    return reseat([], (tx) => unjoinTable(tx, { orderId, tableId, guests: order.guests, extra }), "unjoin", {});
   }
   if (input.action === "waiter") {
     requireCounter(user);
     const w = await resolveWaiter(user, shop.id, branch.id, input.waiterId);
     await db.tableOrder.update({ where: { id: orderId }, data: { waiterId: w?.id ?? null, waiterName: w?.name ?? null } });
+    await audit(actorOf(user), "table_order.waiter", "TableOrder", orderId, { before: { waiter: order.waiterName }, after: { waiter: w?.name ?? null } });
     return { ok: true };
   }
   if (input.action === "move") {
     if (!input.tableId) throw badRequest("Choose a table");
-    const t = await db.diningTable.findFirst({ where: { id: input.tableId, shopId: shop.id, branchId: branch.id, deletedAt: null } });
-    if (!t) throw notFound("Table");
-    if (await db.tableOrder.count({ where: { tableId: t.id, status: "OPEN", id: { not: orderId } } })) throw conflict(`${t.name} already has an open order`);
-    await db.$transaction([
-      db.tableOrder.update({ where: { id: orderId }, data: { tableId: t.id, tableName: t.name } }),
-      db.kot.updateMany({ where: { orderId, status: { in: ["NEW", "PREPARING", "READY"] } }, data: { tableName: t.name } }),
-    ]);
-    await audit(actorOf(user), "table_order.move", "TableOrder", orderId, { before: { table: order.tableName }, after: { table: t.name } });
-    return { ok: true };
+    const tableId = input.tableId;
+    if (order.seatings.length === 1 && order.seatings[0].tableId === tableId) throw badRequest("The party is already at this table");
+    return reseat([tableId], async (tx, tables) => {
+      await freeSeats(tx, orderId);
+      await seatParty(tx, { shopId: shop.id, orderId, tables: tables.filter((t) => t.id === tableId), guests: order.guests, extra });
+    }, "move", {});
   }
   // cancel: guests left without eating, or opened by mistake.
   requireCounter(user);
@@ -405,6 +487,8 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
     const r = await tx.tableOrder.updateMany({ where: { id: orderId, status: "OPEN" }, data: { status: "CANCELLED", closedAt: new Date(), cancelReason: input.reason || null } });
     if (r.count !== 1) throw conflict("This order was just billed or cancelled on another device");
     await tx.kot.updateMany({ where: { orderId, status: { in: ["NEW", "PREPARING"] } }, data: { status: "CANCELLED" } });
+    await freeSeats(tx, orderId);
+    await tx.heldBill.updateMany({ where: { tableOrderId: orderId, status: { in: ["HELD", "OPEN"] } }, data: { status: "REMOVED", closedAt: new Date(), version: { increment: 1 } } });
     if (live.length) {
       await recordBillEvents(tx, user, [
         {
@@ -427,13 +511,20 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
 
 // ───────────────────────────── Kitchen (KOT) ─────────────────────────────
 
+export const zSendKot = z.object({
+  /** Joined tables: the one these items go to. */
+  tableId: z.string().max(40).nullable().optional(),
+});
+
 /** Send the items not yet with the kitchen as one KOT. Returns the ticket to print. */
-export async function sendKot(user: SessionUser, orderId: string) {
+export async function sendKot(user: SessionUser, orderId: string, input: z.infer<typeof zSendKot> = {}) {
   const { shop, branch, order } = await ownOrder(user, orderId);
   requireModule(shop, "kitchen");
   requireOpen(order);
   const pending = order.items.filter((i) => !i.kotId && !i.cancelled);
   if (!pending.length) throw badRequest("Nothing new to send to the kitchen");
+  const serveAt = input.tableId ? order.seatings.find((s) => s.tableId === input.tableId)?.tableName : null;
+  if (input.tableId && !serveAt) throw badRequest("That table isn't part of this order any more. Refresh and try again.");
   const today = istDate();
   const branchKey = branch.id ?? "";
   for (let attempt = 0; ; attempt++) {
@@ -449,6 +540,7 @@ export async function sendKot(user: SessionUser, orderId: string) {
             number: (last._max.number ?? 0) + 1,
             orderId,
             tableName: order.tableName,
+            serveAt: order.seatings.length > 1 ? serveAt : null,
             sentById: user.id,
             sentByName: user.name ?? null,
           },
@@ -466,17 +558,19 @@ export async function sendKot(user: SessionUser, orderId: string) {
   }
 }
 
+/** "T3 (T2+T3+T4)" when the items go to one of several joined tables. */
+const kotPlace = (k: { tableName: string; serveAt: string | null }) => (k.serveAt ? `${k.serveAt} (${k.tableName})` : k.tableName);
 const kotTicket = (
   shopName: string,
   branchName: string,
-  k: { number: number; tableName: string; createdAt: Date; sentByName: string | null },
+  k: { number: number; tableName: string; serveAt: string | null; createdAt: Date; sentByName: string | null },
   waiterName: string | null,
   items: { name: string; variant: string | null; quantity: number; note: string | null; cancelled?: boolean }[],
 ) => ({
   shopName,
   branchName,
   number: k.number,
-  tableName: k.tableName,
+  tableName: kotPlace(k),
   at: k.createdAt.toISOString(),
   by: waiterName ?? k.sentByName,
   items: items.map((i) => ({ name: i.variant ? `${i.name} (${i.variant})` : i.name, quantity: i.quantity, note: i.note, cancelled: !!i.cancelled })),
@@ -506,7 +600,7 @@ export async function kitchenBoard(user: SessionUser) {
     kots: rows.map((k) => ({
       id: k.id,
       number: k.number,
-      tableName: k.tableName,
+      tableName: kotPlace(k),
       status: k.status,
       waiterName: k.order.waiterName ?? k.sentByName,
       createdAt: k.createdAt.toISOString(),
@@ -557,6 +651,7 @@ export async function orderForBill(user: SessionUser, orderId: string) {
     id: order.id,
     tableName: order.tableName,
     waiterName: order.waiterName,
+    hold: order.holds[0] ? { code: holdCode(order.holds[0].number), name: order.holds[0].name } : null,
     items: live.map((i) => ({ source: i.source, refId: i.refId, name: i.name, variant: i.variant, quantity: i.quantity, unitPrice: i.unitPrice })),
   };
 }

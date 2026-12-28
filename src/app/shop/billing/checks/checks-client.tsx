@@ -285,6 +285,8 @@ const Row = ({ left, right, bold }: { left: string; right: string; bold?: boolea
 function facts(e: Event): string[] {
   const d = e.details as {
     table?: string;
+    hold?: string;
+    name?: string;
     item?: string;
     before?: number | { counted: number | null };
     after?: number | { counted: number | null };
@@ -305,10 +307,11 @@ function facts(e: Event): string[] {
     lines?: { name: string; quantity: number }[] | null;
   };
   const out: string[] = [];
+  if (d.hold) out.push(`${d.hold} ${d.name ?? ""}`.trim());
   if (d.table) out.push(d.table);
   if (d.item) out.push(d.after === 0 ? `${d.item} × ${d.before}` : `${d.item}: ${d.before} → ${d.after}`);
   if (e.type === "DISCOUNT" && d.subtotal) out.push(`${Math.round(((e.amount ?? 0) / d.subtotal) * 1000) / 10}% of ${formatINR(d.subtotal)}`);
-  if (d.removed) out.push(...d.removed.map((x) => `${x.name}: ordered ${x.ordered}, billed ${x.billed}`));
+  if (d.removed) out.push(...d.removed.map((x) => `${x.name}: ${d.hold ? "on hold" : "ordered"} ${x.ordered}, ${d.hold && !e.billNumber ? "now" : "billed"} ${x.billed}`));
   if (e.type === "REFUND" && d.billTotal != null) out.push(`bill was ${formatINR(d.billTotal)}, now ${formatINR(d.revisedTotal ?? 0)}`, MODE[d.mode ?? ""] ?? "");
   if (d.lines && e.type === "REFUND") out.push(d.lines.map((l) => `${l.name} × ${l.quantity}`).join(", "));
   if (d.items) out.push(d.items.map((i) => `${i.name} × ${i.quantity}`).join(", "));

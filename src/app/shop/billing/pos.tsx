@@ -23,11 +23,10 @@ import { flushEvents, logEvent } from "@/lib/pos/events";
 import { overDiscountLimit, removedFromOrder, type RemovedLine } from "@/lib/bill-checks";
 import type { ApprovalView } from "@/server/services/bill-control";
 import { canUseBluetooth, loadPrinter, printBytes } from "@/lib/pos/printer";
-import { billErrorText, MAX_BILL_TOTAL, MAX_ITEM_PRICE, sendBills } from "@/lib/pos/sync";
+import { billErrorText, MAX_BILL_TOTAL, isRefused, MAX_ITEM_PRICE, sendBills } from "@/lib/pos/sync";
 import {
   istToday,
   loadContext,
-  loadHeld,
   loadQueue,
   markRecentSynced,
   newClientId,
@@ -35,11 +34,14 @@ import {
   pushRecent,
   rememberShop,
   saveContext,
-  saveHeld,
   saveQueue,
-  type HeldBill,
   type QueuedBill,
 } from "@/lib/pos/store";
+
+import { HoldDialog, type HoldNames } from "@/components/shop/hold-dialog";
+import type { HoldLine } from "@/lib/pos/hold";
+import type { HoldView } from "@/server/services/holds";
+import { HoldsBar, HoldsDialog, useHolds, type HoldRow } from "./holds";
 
 type Item = BillingContext["catalog"][number];
 type Line = {
@@ -56,6 +58,7 @@ type Line = {
   /** Sold loose: quantity is a weight/volume in this unit, entered in the weigh dialog. */
   measure?: Measure | null;
 };
+type FromHold = { id: string | null; version: number; code: string; name: string; customerName: string | null; customerPhone: string | null };
 type Measure = "kg" | "g" | "l" | "ml";
 type Pay = "CASH" | "UPI" | "CARD" | "OTHER" | "CREDIT";
 type KhataCust = BillingContext["khata"][number];
@@ -99,6 +102,7 @@ export type TableOrderToBill = {
   id: string;
   tableName: string;
   waiterName: string | null;
+  hold: { code: string; name: string } | null;
   items: { source: string | null; refId: string | null; name: string; variant: string | null; quantity: number; unitPrice: number }[];
 };
 
@@ -126,7 +130,12 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   const [failedOpen, setFailedOpen] = useState(false);
   /** Loose item being weighed (new line, or an existing line being changed). */
   const [weigh, setWeigh] = useState<{ item: Item; key: string | null; quantity: number } | null>(null);
-  const [held, setHeld] = useState<HeldBill<Line>[]>([]);
+  /** The hold on screen. Completing the bill closes it; holding again puts it back under the same number. */
+  const [fromHold, setFromHold] = useState<FromHold | null>(null);
+  const holds = useHolds(tokenKey, ctx.branch?.id ?? null, queue, fromHold?.id ?? null);
+  const [holdsOpen, setHoldsOpen] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const [holdBusy, setHoldBusy] = useState<string | null>(null);
   // Fresh dialog fields each time one opens.
   const [dialogKey, setDialogKey] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -135,7 +144,12 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   // Billing a table: start with its order's items (prices as ordered).
   useEffect(() => {
     if (tableError) toast.error(tableError);
-    if (tableOrderIn) setLines(linesOfOrder(tableOrderIn, initial.catalog));
+    if (tableOrderIn) {
+      setTableOrder(tableOrderIn);
+      setLines(linesOfOrder(tableOrderIn, initial.catalog));
+      setDiscount("");
+      setFromHold(null);
+    }
   }, [tableOrderIn, tableError, initial.catalog]);
 
   // Remember everything needed to bill offline; pick up bills left from an earlier session.
@@ -230,11 +244,6 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     };
   }, [sync]);
 
-  // Bills on hold stay on this device (per branch) until resumed.
-  useEffect(() => {
-    setHeld(loadHeld<Line>(tokenKey));
-  }, [tokenKey]);
-
   // Keep the logo ready for the Bluetooth printer, so bills print it even offline.
   useEffect(() => {
     if (ctx.shop.logoUrl && canUseBluetooth()) void logoEscPos(ctx.shop.logoUrl, loadPrinter().width);
@@ -299,34 +308,101 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   }
 
   // ── Hold: park this customer's bill and serve the next one. ──
-  function holdCurrent(list = held) {
-    if (!lines.length) return list;
-    const total = lines.reduce((s, l) => s + Math.round(l.unitPrice * l.quantity), 0) - rupeesToPaise(discount);
-    const time = new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
-    const h: HeldBill<Line> = {
+  function holdCurrent(names: Partial<HoldNames> = {}) {
+    if (!lines.length || tableOrder) return; // a table's order is safe on the server
+    holds.add({
       id: newClientId(),
       heldAt: new Date().toISOString(),
       lines,
       discount,
-      label: `${time} · ${lines.length} item${lines.length === 1 ? "" : "s"} · ${formatINR(Math.max(0, total))}`,
-    };
-    const next = [...list, h];
-    setHeld(next);
-    saveHeld(tokenKey, next);
+      name: names.name || (fromHold ? fromHold.name : null),
+      customerName: names.customerName || (fromHold?.customerName ?? null),
+      customerPhone: names.customerPhone || (fromHold?.customerPhone ?? null),
+      ...(fromHold?.id ? { serverId: fromHold.id, serverVersion: fromHold.version } : {}),
+    });
+    emptyScreen();
+  }
+  /** Ready for the next bill. */
+  function emptyScreen() {
     setLines([]);
     setDiscount("");
+    setFromHold(null);
     setCartOpen(false);
-    return next;
+    if (tableOrder) {
+      setTableOrder(null);
+      router.replace("/shop/billing");
+    }
   }
-  function resume(id: string) {
-    const h = held.find((x) => x.id === id);
-    if (!h) return;
-    // The bill on screen goes on hold in its place.
-    const rest = holdCurrent(held.filter((x) => x.id !== id));
-    setHeld(rest);
-    saveHeld(tokenKey, rest);
-    setLines(h.lines);
-    setDiscount(h.discount);
+  async function holdTable(names: HoldNames) {
+    if (!tableOrder) return;
+    try {
+      const h = await api<HoldView>("/shop/billing/holds", { body: { clientId: newClientId(), tableOrderId: tableOrder.id, ...names } });
+      toast.success(`${h.code} ${h.name} is on hold`);
+      emptyScreen();
+      void holds.refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    }
+  }
+  async function resume(row: HoldRow) {
+    setHoldBusy(row.key);
+    try {
+      const h = await holds.find(row.key);
+      if (!h) return void toast.error("This bill isn't on hold any more");
+      if ("local" in h) {
+        const l = h.local;
+        holds.dropLocal(l.id);
+        holdCurrent();
+        show(l.lines, l.discount, { id: l.serverId ?? null, version: l.serverVersion ?? 0, code: "", name: l.name ?? "", customerName: l.customerName ?? null, customerPhone: l.customerPhone ?? null });
+        return;
+      }
+      let v = h.server;
+      // A table's order is shared by everyone and checked again at checkout: nothing to claim.
+      if (v.tableOrderId) {
+        holdCurrent();
+        setHoldsOpen(false);
+        return router.push(`/shop/billing?order=${v.tableOrderId}`);
+      }
+      try {
+        v = await holds.act(v, "resume", v.open);
+      } catch (e) {
+        // Without internet, carry on with a bill held by this login; the server checks when the bill syncs.
+        if (isRefused(e) || v.open || v.heldById !== ctx.cashier.id) {
+          toast.error(isRefused(e) ? errorMessage(e) : "This bill was held on another counter. It needs internet to open here");
+          return;
+        }
+      }
+      holdCurrent();
+      show(v.lines, v.discount ? String(v.discount / 100) : "", v);
+    } finally {
+      setHoldBusy(null);
+      void holds.refresh();
+    }
+  }
+  function show(ls: HoldLine[], disc: string, from: FromHold) {
+    if (tableOrder) {
+      setTableOrder(null);
+      router.replace("/shop/billing");
+    }
+    setLines(ls);
+    setDiscount(disc);
+    setFromHold({ id: from.id, version: from.version, code: from.code, name: from.name, customerName: from.customerName, customerPhone: from.customerPhone });
+    setHoldsOpen(false);
+  }
+  async function removeHold(row: HoldRow) {
+    setHoldBusy(row.key);
+    try {
+      const h = await holds.find(row.key);
+      if (h && "local" in h) {
+        logEvent(shopId, { type: "HELD_REMOVED", branchId: ctx.branch?.id ?? null, amount: valueOf(h.local.lines), items: forEvent(h.local.lines), note: row.name });
+        holds.dropLocal(row.key);
+      } else if (h) await holds.act(h.server, "remove", h.server.open);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setHoldBusy(null);
+      void holds.refresh();
+    }
   }
   // ── Bills the server refused: correct them, try again, or remove them. ──
   const forEvent = (ls: { name: string; quantity: number; unitPrice: number }[]) => ls.map(({ name, quantity, unitPrice }) => ({ name, quantity, unitPrice }));
@@ -350,6 +426,8 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
   /** Put the bill's items back on screen to correct and complete again (the bill on screen goes on hold). */
   function reopenFailed(b: QueuedBill) {
     holdCurrent();
+    // Still that hold's bill, unless the hold was billed elsewhere.
+    setFromHold(b.holdId && !/already billed/.test(b.error ?? "") ? { id: b.holdId, version: -1, code: "", name: "", customerName: b.customerName, customerPhone: b.customerPhone } : null);
     setLines(
       b.items.map((i) => {
         const source = i.stockItemId ? "stock" : i.menuItemId ? "menu" : i.inventoryId ? "inv" : null;
@@ -375,16 +453,18 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     setCartOpen(true);
   }
   function clearBill() {
-    if (lines.length && !tableOrder) logEvent(shopId, { type: "CART_CLEARED", branchId: ctx.branch?.id ?? null, amount: subtotal, items: forEvent(lines) });
+    if (fromHold?.id) {
+      // Not thrown away: back on hold as it was. Removing it for good is done from the list.
+      const id = fromHold.id;
+      void holds
+        .act({ id, version: fromHold.version }, "back")
+        .then((h) => toast.success(`${h.code} ${h.name} is back on hold`))
+        .catch((e) => isRefused(e) && toast.error(errorMessage(e)))
+        .finally(() => void holds.refresh());
+    } else if (lines.length && !tableOrder) logEvent(shopId, { type: "CART_CLEARED", branchId: ctx.branch?.id ?? null, amount: subtotal, items: forEvent(lines) });
     setLines([]);
     setDiscount("");
-  }
-  function dropHeld(id: string) {
-    const h = held.find((x) => x.id === id);
-    if (h) logEvent(shopId, { type: "HELD_REMOVED", branchId: ctx.branch?.id ?? null, amount: valueOf(h.lines), items: forEvent(h.lines), note: h.label.slice(0, 200) });
-    const rest = held.filter((x) => x.id !== id);
-    setHeld(rest);
-    saveHeld(tokenKey, rest);
+    setFromHold(null);
   }
   const setQty = (key: string, quantity: number) =>
     setLines((ls) =>
@@ -424,6 +504,19 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
         setChecking(false);
       }
     }
+    if (fromHold?.id && navigator.onLine) {
+      setChecking(true);
+      try {
+        const now = (await api<{ holds: HoldView[] }>("/shop/billing/holds", { timeoutMs: 8_000 })).holds.find((h) => h.id === fromHold.id);
+        const who = [fromHold.code, fromHold.name].filter(Boolean).join(" ") || "This bill";
+        if (!now) return void toast.error(`${who} was billed or removed on another counter. Clear this bill.`);
+        if (now.open && now.openedById !== ctx.cashier.id) return void toast.error(`${who} is now open at ${now.openedByName ?? "another counter"}. Clear this bill, or open it here again from the list.`);
+      } catch {
+        // No connection: carry on, the server checks when the bill syncs.
+      } finally {
+        setChecking(false);
+      }
+    }
     setDialogKey((k) => k + 1);
     setCharge(true);
   }
@@ -455,6 +548,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       total: subtotal - p.discount,
       cashierName: ctx.cashier.name,
       ...(tableOrder ? { tableOrderId: tableOrder.id } : {}),
+      ...(fromHold?.id ? { holdId: fromHold.id } : {}),
       ...(p.reason ? { adjustReason: p.reason } : {}),
       ...(p.approvalId ? { approvalId: p.approvalId } : {}),
       // "false" asks the server to hold this bill to the shop's rules, so only say it when this screen applied them.
@@ -502,11 +596,13 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     };
     setLines([]);
     setDiscount("");
+    if (fromHold?.id) holds.forget(fromHold.id);
+    setFromHold(null);
     setCharge(false);
     setCartOpen(false);
     setReceipt(r);
     if (tableOrder) {
-      toast.success(`${tableOrder.tableName} billed. The table is free once the bill syncs.`);
+      toast.success(`${tableOrder.tableName} billed`);
       setTableOrder(null);
       router.replace("/shop/billing");
     }
@@ -567,14 +663,14 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       onCharge={() => void openCharge()}
       checking={checking}
       onCustom={() => (setDialogKey((k) => k + 1), setCustom(true))}
-      onHold={() => void holdCurrent()}
+      onHold={() => setHolding(true)}
       onEditLoose={editLoose}
     />
   );
 
   return (
     <div className="space-y-3">
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-3">
       {tableOrder && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-primary bg-primary/5 p-2 text-sm">
@@ -621,28 +717,17 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
           </button>
         )}
       </div>
-      {held.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 p-2 text-xs dark:border-amber-800 dark:bg-amber-950/40">
-          <span className="flex items-center gap-1 px-1 font-semibold text-amber-900 dark:text-amber-200">
-            <Pause className="size-3.5" /> On hold
-          </span>
-          {held.map((h) => (
-            <span key={h.id} className="flex items-center overflow-hidden rounded-full border bg-card">
-              <button type="button" onClick={() => resume(h.id)} className="flex items-center gap-1 py-1 pr-1 pl-2.5 font-semibold hover:bg-muted" title="Resume this bill">
-                <Play className="size-3" /> {h.label}
-              </button>
-              <button
-                type="button"
-                onClick={() => confirm("Remove this bill on hold? The shop owner will see that it was removed.") && dropHeld(h.id)}
-                className="px-2 py-1 text-muted-foreground hover:bg-muted hover:text-red-600"
-                aria-label="Remove bill on hold"
-              >
-                <X className="size-3" />
-              </button>
-            </span>
-          ))}
+      {fromHold && (fromHold.id || lines.length > 0) && (
+        <div className="flex items-center gap-2 rounded-xl border-2 border-amber-400 bg-amber-50 p-2 text-sm font-semibold text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <Play className="size-4" /> Billing {[fromHold.code, fromHold.name || "the bill on hold"].filter(Boolean).join(" ")}
+          {fromHold.id && (
+            <Button variant="ghost" size="sm" className="ml-auto h-7" onClick={clearBill} title="Back on hold as it was, and start a new bill">
+              <Pause className="size-3.5" /> Put back
+            </Button>
+          )}
         </div>
       )}
+      <HoldsBar rows={holds.rows} busy={holdBusy} onResume={(r) => void resume(r)} onAll={() => setHoldsOpen(true)} />
           <div className="flex items-center gap-2">
             <h1 className="hidden text-2xl font-bold md:block">New bill</h1>
             {ctx.branch?.multi && <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">{ctx.branch.name}</span>}
@@ -808,6 +893,19 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
           </button>
         </div>
       )}
+      {holding && (lines.length > 0 || tableOrder) && (
+        <HoldDialog
+          initial={fromHold?.name ?? tableOrder?.hold?.name ?? ""}
+          text={tableOrder ? "The table keeps its order, kitchen tickets and seats." : "It waits with a number on every counter until you resume it."}
+          onClose={() => setHolding(false)}
+          onHold={async (n) => {
+            if (tableOrder) await holdTable(n);
+            else holdCurrent(n);
+            setHolding(false);
+          }}
+        />
+      )}
+      {holdsOpen && <HoldsDialog rows={holds.rows} busy={holdBusy} onClose={() => setHoldsOpen(false)} onResume={(r) => void resume(r)} onRemove={(r) => void removeHold(r)} />}
       <Dialog open={cartOpen} onOpenChange={setCartOpen}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto p-4">
           <DialogHeader>
@@ -827,6 +925,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
         controls={controls}
         online={online}
         tableOrder={tableOrder}
+        customer={fromHold}
         initialDiscount={discount}
         onComplete={complete}
         upiId={ctx.shop.upiId ?? null}
@@ -1052,6 +1151,7 @@ function ChargeDialog({
   controls,
   online,
   tableOrder,
+  customer,
   initialDiscount,
   onComplete,
   upiId,
@@ -1066,6 +1166,8 @@ function ChargeDialog({
   controls: Controls;
   online: boolean;
   tableOrder: TableOrderToBill | null;
+  /** From the bill on hold, if it had them. */
+  customer: { customerName: string | null; customerPhone: string | null } | null;
   initialDiscount: string;
   onComplete: (p: Completed) => void;
   upiId: string | null;
@@ -1079,8 +1181,8 @@ function ChargeDialog({
   const [mode, setMode] = useState<Pay>("CASH");
   const [discount, setDiscount] = useState(initialDiscount);
   const [cash, setCash] = useState("");
-  const [phone, setPhone] = useState("");
-  const [name, setName] = useState("");
+  const [phone, setPhone] = useState(customer?.customerPhone ?? "");
+  const [name, setName] = useState(customer?.customerName ?? "");
   const d = Math.min(rupeesToPaise(discount), subtotal);
   const total = subtotal - d;
   const received = rupeesToPaise(cash);

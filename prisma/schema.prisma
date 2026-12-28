@@ -310,6 +310,8 @@ model Shop {
   moduleInventory     Boolean          @default(true) // stock tracking (billing-only shops)
   moduleAccounts      Boolean          @default(true) // profit & loss, expenses, reports
   moduleTables        Boolean          @default(false) // restaurant tables and running table orders
+  /// A table is free again as soon as its bill is saved. Off: it stays taken until someone taps "Guests left".
+  tableFreeOnBill     Boolean          @default(true)
   moduleKitchen       Boolean          @default(false) // kitchen order tickets (KOT) and the kitchen screen
   moduleWaiters       Boolean          @default(false) // waiter logins that take table orders
   maxOutlets          Int? // outlets (branches incl. the main one) allowed; null = no limit
@@ -346,6 +348,7 @@ model Shop {
   planPurchases    PlanPurchase[]
   diningTables     DiningTable[]
   tableOrders      TableOrder[]
+  heldBills        HeldBill[]
   kots             Kot[]
   bills            Bill[]
   billRequests     BillRequest[]
@@ -1921,18 +1924,19 @@ model KhataEntry {
 
 /// A table in the restaurant (per outlet), grouped by area (e.g. "AC hall", "Garden").
 model DiningTable {
-  id        String       @id @default(cuid())
+  id        String         @id @default(cuid())
   shopId    String
-  shop      Shop         @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shop      Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
   branchId  String? // outlet; null = the main branch
-  branch    ShopBranch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  branch    ShopBranch?    @relation(fields: [branchId], references: [id], onDelete: SetNull)
   name      String
-  area      String       @default("")
-  seats     Int          @default(4)
-  sortOrder Int          @default(0)
-  createdAt DateTime     @default(now())
+  area      String         @default("")
+  seats     Int            @default(4)
+  sortOrder Int            @default(0)
+  createdAt DateTime       @default(now())
   deletedAt DateTime?
   orders    TableOrder[]
+  seatings  TableSeating[]
 
   @@index([shopId, branchId, deletedAt])
 }
@@ -1952,7 +1956,9 @@ model TableOrder {
   branch       ShopBranch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
   tableId      String?
   table        DiningTable?     @relation(fields: [tableId], references: [id], onDelete: SetNull)
-  tableName    String // kept when the table is renamed or removed; "Takeaway" without a table
+  tableName    String // kept when the table is renamed or removed; "Takeaway" without a table. "T7-B" on a shared table, "T2+T3" when joined
+  party        String? // A, B, C…: which party at the table
+  partyShown   Boolean          @default(false) // the table was shared, so its name carries the letter
   guests       Int?
   waiterId     String? // the waiter (or staff) looking after it
   waiterName   String?
@@ -1965,9 +1971,71 @@ model TableOrder {
   cancelReason String?
   items        TableOrderItem[]
   kots         Kot[]
+  seatings     TableSeating[]
+  holds        HeldBill[]
 
   @@index([shopId, branchId, status])
   @@index([waiterId, status])
+}
+
+/// Seats a party has at a table. One table can seat several parties; one party can have several tables. Rows are ended,
+/// never deleted, so they are also the history of where a party sat.
+model TableSeating {
+  id        String       @id @default(cuid())
+  shopId    String
+  orderId   String
+  order     TableOrder   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tableId   String?
+  table     DiningTable? @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  tableName String
+  seats     Int
+  main      Boolean      @default(true) // the party's first table (the letter goes on this one)
+  startedAt DateTime     @default(now())
+  endedAt   DateTime?
+
+  @@index([tableId, endedAt])
+  @@index([orderId])
+}
+
+enum HeldBillStatus {
+  HELD
+  OPEN // being billed on a counter
+  BILLED
+  REMOVED
+}
+
+/// A bill put on hold at the counter, or a table's order held under a name. H001, H002… per outlet, never reused.
+model HeldBill {
+  id            String         @id @default(cuid())
+  shopId        String
+  shop          Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId      String?
+  branchKey     String         @default("") // branch id; "" = the main branch (for the number)
+  number        Int
+  clientId      String // made on the device: sent twice, saved once
+  name          String
+  customerName  String?
+  customerPhone String?
+  tableOrderId  String? // a table's order: its items, kitchen tickets and seats stay with the order
+  tableOrder    TableOrder?    @relation(fields: [tableOrderId], references: [id], onDelete: SetNull)
+  lines         Json // the counter's bill lines ([] for a table's order)
+  discount      Int            @default(0)
+  amount        Int            @default(0)
+  status        HeldBillStatus @default(HELD)
+  version       Int            @default(1) // goes up with every change, so two counters can't overwrite each other
+  heldById      String
+  heldByName    String?
+  heldAt        DateTime       @default(now())
+  openedById    String?
+  openedByName  String?
+  openedAt      DateTime?
+  closedAt      DateTime?
+  billId        String?
+
+  @@unique([shopId, clientId])
+  @@unique([shopId, branchKey, number])
+  @@index([shopId, branchId, status])
+  @@index([tableOrderId])
 }
 
 model TableOrderItem {
@@ -2013,6 +2081,7 @@ model Kot {
   orderId      String
   order        TableOrder       @relation(fields: [orderId], references: [id], onDelete: Cascade)
   tableName    String
+  serveAt      String? // joined tables: the one these items go to
   status       KotStatus        @default(NEW)
   sentById     String
   sentByName   String?
