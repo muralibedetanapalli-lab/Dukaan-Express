@@ -6,6 +6,7 @@ import { activeShopFor } from "@/server/services/inventory";
 import { AppError } from "@/server/errors";
 import { EmptyState } from "@/components/shared/misc";
 import { ShopChrome } from "./shop-chrome";
+import { agreementBlocks } from "@/lib/agreement-gate";
 import { AgreementPending } from "./agreement-pending";
 import { db } from "@/server/db";
 import { currentBranch } from "@/server/services/branches";
@@ -84,7 +85,7 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
     ? null
     : await db.shopAgreement.findFirst({ where: { shopId: shop.id, status: { in: ["DRAFT", "PENDING"] } }, orderBy: { createdAt: "desc" }, select: { sentTo: true, status: true } });
   const sent = open ? await db.shopAgreement.findFirst({ where: { shopId: shop.id, status: "PENDING" }, select: { sentTo: true } }) : null;
-  const needsAgreement = !shop.agreementAcceptedAt && (shop.mode !== "BILLING" || !!open);
+  const needsAgreement = agreementBlocks(shop, !!open);
   return (
     <ShopChrome
       shop={{

@@ -283,6 +283,9 @@ model Shop {
   dealerId            String? // regional dealer who onboarded / manages this shop
   dealer              Dealer?          @relation(fields: [dealerId], references: [id], onDelete: SetNull)
   agreementAcceptedAt DateTime? // seller agreement signed (email OTP); the shop can't go live before
+  /// Billing-only: the admin opened billing before the agreement was signed (when, and the admin's name).
+  agreementSkippedAt  DateTime?
+  agreementSkippedBy  String?
   /// Wholesale (B2B): this shop sells in bulk to other shops.
   sellsBulk           Boolean          @default(false)
   bulkMinOrder        Int              @default(0) // paise; minimum bulk order value

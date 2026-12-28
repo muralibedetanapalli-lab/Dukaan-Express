@@ -93,7 +93,7 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
           </>
         }
       />
-      {(!shop.agreementAcceptedAt || agreement) && <AgreementCard shopId={id} agreement={agreement} hasOwner={!!shop.owner?.user.email} admin billingOnly={shop.mode === "BILLING"} />}
+      {(!shop.agreementAcceptedAt || agreement) && <AgreementCard shopId={id} agreement={agreement} hasOwner={!!shop.owner?.user.email} admin billingOnly={shop.mode === "BILLING"} skipped={shop.agreementSkippedAt ? { at: shop.agreementSkippedAt, by: shop.agreementSkippedBy } : null} />}
       <ShopPlanCard
         shopId={id}
         selfSignup={shop.selfSignup}

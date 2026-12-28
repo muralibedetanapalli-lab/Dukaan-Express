@@ -10,13 +10,14 @@ import {
   agreementSummary,
   prepareAgreement,
   previewAgreementPdf,
-  resendAgreement,
+  resendAgreement, setAgreementSkipped,
   saveAgreementDetails,
   sendAgreement,
   sendAgreementCode,
 } from "@/server/services/agreement";
 import { updateSettingsGroup } from "@/server/services/settings";
 import { createRider } from "@/server/services/rider";
+import { agreementBlocks } from "@/lib/agreement-gate";
 import { decryptField } from "@/server/crypto";
 import { fixture, resetDb } from "./helpers";
 
@@ -239,6 +240,34 @@ describe("seller agreements", () => {
     const shop = await db.shop.findUniqueOrThrow({ where: { id: shopId } });
     expect(shop.isActive).toBe(false); // never listed online
     expect(shop.agreementAcceptedAt).not.toBeNull();
+  });
+
+  it("the admin can open a billing-only shop before it is signed; online shops can't, and it can still be signed", async () => {
+    const { f, dealer, shopId, token } = await onboard();
+    const admin = asUser({ ...f.admin, name: "Head Office" });
+    const get = () => db.shop.findUniqueOrThrow({ where: { id: shopId } });
+    await expect(setAgreementSkipped(admin, shopId, true)).rejects.toThrow(/Only billing-only/);
+    await db.shop.update({ where: { id: shopId }, data: { mode: "BILLING" } });
+    expect(agreementBlocks(await get(), true)).toBe(true);
+    await expect(setAgreementSkipped(dealer, shopId, true)).rejects.toMatchObject({ status: 403 });
+
+    await setAgreementSkipped(admin, shopId, true);
+    await setAgreementSkipped(admin, shopId, true);
+    const s = await get();
+    expect([agreementBlocks(s, true), s.agreementSkippedBy, s.agreementAcceptedAt, s.isActive]).toEqual([false, "Head Office", null, false]);
+    expect(await db.auditLog.count({ where: { action: "agreement.skip", entityId: shopId } })).toBe(1);
+    // Going online later still needs the signature.
+    expect(agreementBlocks({ ...s, mode: "BOTH" }, true)).toBe(true);
+    // The link already sent still works.
+    expect(await db.shopAgreement.count({ where: { shopId, status: "PENDING" } })).toBe(1);
+    expect(token).toBeTruthy();
+
+    await setAgreementSkipped(admin, shopId, false);
+    expect(agreementBlocks(await get(), true)).toBe(true);
+    await db.shop.update({ where: { id: shopId }, data: { agreementAcceptedAt: new Date() } });
+    await expect(setAgreementSkipped(admin, shopId, true)).rejects.toMatchObject({ status: 409 });
+    // Shops that signed up themselves have no agreement and aren't held back.
+    expect(agreementBlocks({ mode: "BILLING", agreementAcceptedAt: null, agreementSkippedAt: null }, false)).toBe(false);
   });
 
   it("dealers and riders added by staff get their welcome right away", async () => {

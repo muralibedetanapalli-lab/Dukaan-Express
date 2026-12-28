@@ -49,7 +49,7 @@ export default async function DealerShopPage({ params }: { params: Promise<{ id:
                 <Pill tone="warning">Paused by owner</Pill>
               )
             ) : !shop.agreementAcceptedAt ? (
-              <Pill tone="warning">Waiting for agreement</Pill>
+              shop.mode === "BILLING" && shop.agreementSkippedAt ? <Pill tone="primary">Billing open, agreement not signed</Pill> : <Pill tone="warning">Waiting for agreement</Pill>
             ) : (
               <Pill>Inactive</Pill>
             )}
@@ -58,7 +58,7 @@ export default async function DealerShopPage({ params }: { params: Promise<{ id:
         }
       />
 
-      {(!shop.agreementAcceptedAt || agreement) && <AgreementCard shopId={shop.id} agreement={agreement} hasOwner={!!shop.owner?.user.email} billingOnly={shop.mode === "BILLING"} />}
+      {(!shop.agreementAcceptedAt || agreement) && <AgreementCard shopId={shop.id} agreement={agreement} hasOwner={!!shop.owner?.user.email} billingOnly={shop.mode === "BILLING"} skipped={shop.agreementSkippedAt ? { at: shop.agreementSkippedAt, by: shop.agreementSkippedBy } : null} />}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Delivered orders" value={delivered._count} icon={CheckCircle2} tone="success" />

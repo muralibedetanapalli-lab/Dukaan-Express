@@ -105,7 +105,9 @@ export default async function AdminShopsPage({ searchParams }: { searchParams: P
                     {s.plan !== "PAID" && <Pill tone="primary">{s.plan.toLowerCase()} plan{s.selfSignup ? " · signed up" : ""}</Pill>}
                     {s.approvalStatus === "APPROVED" &&
                       !(s.selfSignup && s.mode === "BILLING") &&
-                      (!s.agreementAcceptedAt && !s.isActive ? (
+                      (s.mode === "BILLING" && s.agreementSkippedAt && !s.agreementAcceptedAt ? (
+                        <Pill tone="primary">open without agreement</Pill>
+                      ) : !s.agreementAcceptedAt && !s.isActive ? (
                         <Pill tone="warning">agreement pending</Pill>
                       ) : (
                         <Pill tone={s.isActive ? "primary" : "neutral"}>{s.isActive ? "active" : "inactive"}</Pill>

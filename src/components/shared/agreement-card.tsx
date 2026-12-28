@@ -65,6 +65,7 @@ export function AgreementCard({
   hasOwner,
   admin = false,
   billingOnly = false,
+  skipped = null,
   className,
 }: {
   shopId: string;
@@ -73,6 +74,8 @@ export function AgreementCard({
   /** Super admin: can prepare, edit and send. */
   admin?: boolean;
   billingOnly?: boolean;
+  /** The admin opened billing without a signed agreement. */
+  skipped?: { at: string | Date; by: string | null } | null;
   className?: string;
 }) {
   const router = useRouter();
@@ -128,6 +131,7 @@ export function AgreementCard({
           <div className="min-w-0 text-sm">
             <p className="flex flex-wrap items-center gap-2 font-semibold">
               {billingOnly ? "Billing agreement" : "Seller agreement"} {pill}
+              {billingOnly && skipped && !signed && <Pill tone="primary">Billing open without it</Pill>}
             </p>
             {signed && agreement ? (
               <p className="text-muted-foreground">
@@ -175,8 +179,65 @@ export function AgreementCard({
           )}
         </div>
       </div>
+      {admin && billingOnly && !signed && (agreement || skipped) && <SkipAgreement shopId={shopId} skipped={skipped} />}
       {admin && draft && agreement.details && <DraftForm key={agreement.number} shopId={shopId} initial={agreement.details} sentTo={agreement.sentTo} billingOnly={billingOnly} />}
     </Card>
+  );
+}
+
+/** Admin: open a billing-only shop before the agreement is signed, or lock it again until it is. */
+function SkipAgreement({ shopId, skipped }: { shopId: string; skipped: { at: string | Date; by: string | null } | null }) {
+  const router = useRouter();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  async function go() {
+    setBusy(true);
+    try {
+      await api(`/admin/shops/${shopId}/agreement`, { body: { action: skipped ? "require" : "skip" } });
+      toast.success(skipped ? "The owner has to sign before using the shop" : "Billing is open. The agreement can be signed later.");
+      setConfirm(false);
+      router.refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border bg-background p-3 text-sm sm:flex-row sm:items-center">
+      <p className="flex-1 text-muted-foreground">
+        {skipped
+          ? `Opened without a signed agreement by ${skipped.by ?? "an admin"} on ${when(skipped.at)}. You can still send it to sign.`
+          : "The owner can't use the shop until they sign. For setup or a trial, you can open billing first."}
+      </p>
+      <Button size="sm" variant="outline" onClick={() => setConfirm(true)}>
+        {skipped ? "Require the agreement" : "Open billing without agreement"}
+      </Button>
+      <AlertDialog open={confirm} onOpenChange={setConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{skipped ? "Lock the shop until the agreement is signed?" : "Open billing without a signed agreement?"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {skipped
+                ? "The owner won't be able to open the shop until they sign. Staff logins keep working. Nothing is deleted."
+                : "There will be no signed terms on fees or notice until the owner signs. This is recorded with your name. The owner isn't emailed: give them their login yourself."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void go();
+              }}
+              disabled={busy}
+            >
+              {busy && <Loader2 className="size-4 animate-spin" />} {skipped ? "Lock it" : "Open billing"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
   );
 }
 

@@ -558,6 +558,22 @@ export async function prepareAgreement(actor: SessionUser | null, shopId: string
   return { status: "DRAFT" as const, number, sentTo: email, sent: false };
 }
 
+/**
+ * Admin opens a billing-only shop before its agreement is signed (setup, a trial), or asks for the signature again.
+ * The agreement stays as it is and can be sent and signed later. Online shops always sign first.
+ */
+export async function setAgreementSkipped(actor: SessionUser, shopId: string, skip: boolean) {
+  requireAdmin(actor);
+  const shop = await db.shop.findFirst({ where: { id: shopId, deletedAt: null }, select: { mode: true, agreementAcceptedAt: true, agreementSkippedAt: true } });
+  if (!shop) throw notFound("Shop");
+  if (shop.agreementAcceptedAt) throw conflict("The owner has already signed the agreement for this shop");
+  if (skip && shop.mode !== "BILLING") throw badRequest("Only billing-only shops can open without a signed agreement");
+  if (skip === !!shop.agreementSkippedAt) return { skipped: skip };
+  await db.shop.update({ where: { id: shopId }, data: skip ? { agreementSkippedAt: new Date(), agreementSkippedBy: actor.name ?? "Admin" } : { agreementSkippedAt: null, agreementSkippedBy: null } });
+  await audit(actorOf(actor), skip ? "agreement.skip" : "agreement.require", "Shop", shopId);
+  return { skipped: skip };
+}
+
 async function draftOf(shopId: string) {
   const d = await db.shopAgreement.findFirst({ where: { shopId, status: "DRAFT" }, orderBy: { createdAt: "desc" } });
   if (!d) throw notFound("Draft agreement");
