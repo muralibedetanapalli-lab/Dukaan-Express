@@ -28,6 +28,7 @@ import {
   istToday,
   loadContext,
   loadQueue,
+  loadRecent,
   markRecentSynced,
   newClientId,
   nextToken,
@@ -611,41 +612,66 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
       setTableOrder(null);
       router.replace("/shop/billing");
     }
+    const syncBusy = syncingRef.current; // sending earlier bills: this one needs its own turn after that
     void sync();
     const printer = loadPrinter();
     if (printer.address && canPrintDirect()) {
       if (printer.drawer && r.paymentMode === "CASH") void openDrawer(printer.address).catch(() => {}); // the bill's own print reports a printer problem
-      if (printer.autoPrint) void print(r);
+      if (printer.autoPrint) {
+        setPrinting(r.localRef);
+        void billNumber(r.localRef, syncBusy).then((number) => print({ ...r, number }));
+      }
     }
+  }
+
+  /** The bill's number, so the paper carries it: a moment after saving, or null if it's slow or there's no internet. */
+  async function billNumber(ref: string, askAgain: boolean) {
+    for (let i = 0; i < 30 && navigator.onLine; i++) {
+      const number = loadRecent(shopId).find((b) => b.clientId === ref)?.number;
+      if (number) return number;
+      if (loadQueue(shopId).some((b) => b.clientId === ref && b.error)) return null;
+      if (askAgain && !syncingRef.current) {
+        askAgain = false;
+        void sync();
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
   }
 
   /** The first print of a bill is its original; any more are recorded and marked as copies. */
   const printedRef = useRef<string | null>(null);
+  const [printed, setPrinted] = useState<string | null>(null);
+  const [printing, setPrinting] = useState<string | null>(null);
   async function print(bill: ReceiptBill) {
     const again = printedRef.current === bill.localRef;
     const r = again ? { ...bill, copy: true } : bill;
-    const printed = () => {
+    const donePrinting = () => {
       if (again) logEvent(shopId, { type: "REPRINT", branchId: ctx.branch?.id ?? null, billRef: bill.localRef, amount: bill.total });
       printedRef.current = bill.localRef;
+      setPrinted(bill.localRef);
     };
     const printer = loadPrinter();
     const width = printer.width === 80 ? 48 : 32;
     const shopR = { name: ctx.shop.name, address: ctx.shop.address, phone: ctx.shop.phone, gstin: ctx.shop.gstin, footer: ctx.shop.footer, nonGst: ctx.shop.nonGst };
     const body = receiptLines(shopR, { ...r, localRef: r.localRef.slice(0, 8).toUpperCase() }, width);
     if (canPrintDirect() && printer.address) {
+      setPrinting(bill.localRef);
       try {
         const logo = await logoEscPos(ctx.shop.logoUrl, printer.width);
         await printBytes(printer.address, toBase64(receiptEscPos(body, logo)));
-        printed();
+        donePrinting();
         toast.success("Printed");
       } catch (e) {
-        toast.error(desktopApp() ? errorMessage(e) : `Printer: ${errorMessage(e)}. Check it's on and paired.`);
+        toast.error(desktopApp() ? errorMessage(e) : `Printer: ${errorMessage(e)}. Check it's on and paired.`, { duration: 15_000 });
+      } finally {
+        setPrinting((p) => (p === bill.localRef ? null : p));
       }
       return;
     }
     if (canPrintDirect() && !printer.address) toast.message(`Choose your printer in Printer & settings. Opening the ${desktopApp() ? "Windows" : "phone's"} print screen instead.`);
     printReceiptInBrowser(body, printer.width, ctx.shop.logoUrl);
-    printed();
+    donePrinting();
   }
 
   function share(r: ReceiptBill) {
@@ -988,7 +1014,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
           setLines((ls) => [...ls, { key: newClientId(), inventoryId: null, source: null, name, variant: null, unitPrice: price, quantity, trackStock: false, stock: 0 }])
         }
       />
-      <ReceiptDialog receipt={receipt} onClose={() => (setReceipt(null), setTimeout(() => searchRef.current?.focus(), 50))} onPrint={print} onShare={share} />
+      <ReceiptDialog receipt={receipt} printing={!!receipt && printing === receipt.localRef} printed={!!receipt && printed === receipt.localRef} onClose={() => (setReceipt(null), setTimeout(() => searchRef.current?.focus(), 50))} onPrint={print} onShare={share} />
     </div>
   );
 }
@@ -1605,11 +1631,15 @@ function QuickAdd({ menu, online, onAdded }: { menu: boolean; online: boolean; o
 
 function ReceiptDialog({
   receipt,
+  printing,
+  printed,
   onClose,
   onPrint,
   onShare,
 }: {
   receipt: ReceiptBill | null;
+  printing: boolean;
+  printed: boolean;
   onClose: () => void;
   onPrint: (r: ReceiptBill) => void;
   onShare: (r: ReceiptBill) => void;
@@ -1665,11 +1695,11 @@ function ReceiptDialog({
               )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <Button variant="outline" onClick={() => onPrint(receipt)}>
-                <Printer className="size-4" /> Print
+              <Button variant="outline" disabled={printing} onClick={() => onPrint(receipt)}>
+                {printing ? <Loader2 className="size-4 animate-spin" /> : <Printer className="size-4" />} {printing ? "Printing…" : printed ? "Print duplicate" : "Print bill"}
               </Button>
               <Button variant="outline" onClick={() => onShare(receipt)}>
-                <Share2 className="size-4" /> WhatsApp
+                <Share2 className="size-4" /> Share on WhatsApp
               </Button>
             </div>
             <Button size="lg" onClick={onClose}>

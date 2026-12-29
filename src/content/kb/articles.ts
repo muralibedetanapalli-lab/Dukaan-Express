@@ -126,7 +126,7 @@ const counterBilling = `
 3. Something not in your list? Tap **Custom item**, enter a name and price. It's only added to this bill.
 4. Add a **Discount** if needed, then tap **Checkout**.
 5. Choose how the customer pays: **Cash**, **UPI**, **Card**, **Other** or **Khata**.
-6. Tap **Complete bill**. The bill prints (if a printer is connected) and you can send it on WhatsApp.
+6. Tap **Complete bill**. The bill prints by itself (if a printer is chosen in **Printer & settings**). Then **Print duplicate** prints a copy marked DUPLICATE COPY, and **Share on WhatsApp** sends the bill to the customer.
 
 For **cash**, enter what the customer gave and the app shows the change. For **UPI**, a QR code shows on the screen: the customer scans it with any UPI app. Check the money has arrived in your UPI app before completing the bill.
 
@@ -329,7 +329,7 @@ Dukaan Partner prints bills on **Bluetooth thermal printers** (58 mm and 80 mm).
 2. In Dukaan Partner, open **Billing → Printer & settings** and choose the printer from the list.
 3. Pick the **paper width** and tap **Print a test page**. You should see *Printer test* come out.
 
-Turn on **Print automatically after each bill** to print without tapping.
+Bills now print by themselves after **Complete bill**. To print only when you tap, turn off **Print automatically after each bill**.
 
 ## On a Windows PC
 

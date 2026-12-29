@@ -14,13 +14,14 @@ export type PrinterSettings = {
   address: string | null;
   name: string | null;
   width: 58 | 80;
+  /** Bills print by themselves once completed. On unless switched off. */
   autoPrint: boolean;
   /** PC app: open the cash drawer plugged into the bill printer after a cash bill. */
   drawer: boolean;
   /** PC app: where kitchen tickets print. `auto`: as soon as they're sent from this PC. */
   kitchen: KitchenPrinter | null;
 };
-export const NO_PRINTER: PrinterSettings = { address: null, name: null, width: 58, autoPrint: false, drawer: false, kitchen: null };
+export const NO_PRINTER: PrinterSettings = { address: null, name: null, width: 58, autoPrint: true, drawer: false, kitchen: null };
 
 export type DesktopOptions = { startWithPc: boolean; fullScreen: boolean };
 type Desktop = {
@@ -60,7 +61,8 @@ export function loadPrinter(): PrinterSettings {
         address: v.address ?? null,
         name: v.name ?? null,
         width: v.width === 80 ? 80 : 58,
-        autoPrint: !!v.autoPrint,
+        // Saved before bills printed by themselves (no `v`): off was only the starting value then, not a choice.
+        autoPrint: v.v === 2 ? !!v.autoPrint : true,
         drawer: !!v.drawer,
         kitchen: v.kitchen?.address ? { address: v.kitchen.address, name: v.kitchen.name ?? "", auto: !!v.kitchen.auto } : null,
       };
@@ -71,7 +73,7 @@ export function loadPrinter(): PrinterSettings {
 }
 export function savePrinter(s: PrinterSettings) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    localStorage.setItem(KEY, JSON.stringify({ ...s, v: 2 }));
   } catch {
     /* ignore */
   }
