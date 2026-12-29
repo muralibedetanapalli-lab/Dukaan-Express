@@ -44,6 +44,21 @@ export const kotEscPos = (k: KotPrint) => receiptEscPos(kotLines(k).map((l) => (
 /** Window event: a ticket was just sent from this PC, so print it without waiting for the next check. */
 export const KOT_SENT = "dx-kot-sent";
 
+/** How this PC's kitchen printing is going, for Printer & settings. */
+export type KotStation = { checkedAt: number | null; printed: string | null; problem: string | null };
+export const NOT_CHECKED: KotStation = { checkedAt: null, printed: null, problem: null };
+let station = NOT_CHECKED;
+const watchers = new Set<() => void>();
+export const kotStation = () => station;
+export function setKotStation(change: Partial<KotStation>) {
+  station = { ...station, ...change };
+  watchers.forEach((w) => w());
+}
+export function watchKotStation(w: () => void) {
+  watchers.add(w);
+  return () => void watchers.delete(w);
+}
+
 /** Print on this PC's kitchen printer; throws when it can't. */
 export async function printTicket(k: KotPrint) {
   const to = kitchenPrinter();

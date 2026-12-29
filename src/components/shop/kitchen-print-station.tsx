@@ -2,8 +2,8 @@
 
 import { useEffect } from "react";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api-client";
-import { KOT_SENT, kotPrintsItself, printTicket, type KotPrint } from "@/lib/pos/kot";
+import { api, ApiError, errorMessage } from "@/lib/api-client";
+import { KOT_SENT, kotPrintsItself, printTicket, setKotStation, type KotPrint } from "@/lib/pos/kot";
 
 const EVERY = 4000;
 const TOAST = "kitchen-printer";
@@ -25,15 +25,18 @@ export function KitchenPrintStation() {
         let done: { id: string; printed: boolean } | undefined;
         for (let i = 0; i < 30 && !stopped; i++) {
           const { next }: { next: { id: string; ticket: KotPrint } | null } = await api("/shop/kitchen/print", { method: "POST", body: { done } });
+          setKotStation({ checkedAt: Date.now(), ...(!next && done?.printed !== false ? { problem: null } : {}) });
           if (!next) break;
           done = { id: next.id, printed: true };
           if (printed.has(next.id)) continue;
           try {
             await printTicket(next.ticket);
             printed.add(next.id);
+            setKotStation({ printed: `KOT ${next.ticket.number} (${next.ticket.tableName})`, problem: null });
             toast.dismiss(TOAST);
           } catch (e) {
             done.printed = false;
+            setKotStation({ problem: `KOT ${next.ticket.number}: ${errorMessage(e)}` });
             toast.error(`KOT ${next.ticket.number} (${next.ticket.tableName}) is waiting for the kitchen printer`, {
               id: TOAST,
               description: `${errorMessage(e)} It prints by itself once the printer is back.`,
@@ -41,8 +44,9 @@ export function KitchenPrintStation() {
             });
           }
         }
-      } catch {
-        /* offline: the next round tries again */
+      } catch (e) {
+        // The next round tries again; Printer & settings says what's wrong meanwhile.
+        setKotStation({ problem: e instanceof ApiError ? e.message : "No internet just now. Tickets print once it's back." });
       } finally {
         running = false;
       }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ChefHat, Loader2, Monitor, Printer, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { desktopApp, openDrawer, printBytes, type DesktopOptions, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
+import { kotStation, NOT_CHECKED, watchKotStation } from "@/lib/pos/kot";
 import { logoEscPos, receiptEscPos, toBase64, type Line } from "@/lib/pos/receipt";
 
 const IP_RE = /^(\d{1,3})(\.\d{1,3}){3}$/;
@@ -67,6 +68,7 @@ export function PcPrinters({
   }
 
   const k = p.kitchen;
+  const station = useSyncExternalStore(watchKotStation, kotStation, () => NOT_CHECKED);
   return (
     <div className="space-y-4">
       <Card className="gap-3 p-4">
@@ -119,6 +121,19 @@ export function PcPrinters({
               checked={k.auto}
               onChange={(auto) => onChange({ ...p, kitchen: { ...k, auto } })}
             />
+            {!k.auto ? (
+              <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                <b>Kitchen tickets are not printing.</b> Turn on &quot;Print every new ticket by itself&quot; above. The test ticket prints even while it&apos;s off.
+              </p>
+            ) : station.problem ? (
+              <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+                <b>Kitchen tickets are not printing.</b> {station.problem}
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {station.checkedAt ? `Ready for tickets. ${station.printed ? `Last printed: ${station.printed}.` : "None printed since the app was opened."}` : "Checking for tickets…"}
+              </p>
+            )}
             <Button
               variant="outline"
               className="self-start"
