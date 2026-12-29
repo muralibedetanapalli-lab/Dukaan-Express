@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -10,10 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput, safeNext } from "@/components/shared/auth-fields";
 import { api, errorMessage } from "@/lib/api-client";
+import { openSignedIn } from "@/lib/open-signed-in";
 
 /** Customer login: email or mobile number + password. */
 export function LoginForm() {
-  const router = useRouter();
   const next = safeNext(useSearchParams().get("next"));
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -24,8 +24,7 @@ export function LoginForm() {
     setBusy(true);
     try {
       await api("/auth/login", { body: { identifier, password } });
-      router.replace(next);
-      router.refresh();
+      openSignedIn(next);
     } catch (err) {
       toast.error(errorMessage(err));
       setBusy(false);

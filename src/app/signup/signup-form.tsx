@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { BadgeCheck, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DevCodeNotice, PasswordHint, PasswordInput, passwordOk, safeNext } from "@/components/shared/auth-fields";
 import { api, errorMessage } from "@/lib/api-client";
+import { openSignedIn } from "@/lib/open-signed-in";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_RE = /^[6-9]\d{9}$/;
@@ -21,7 +22,6 @@ const PHONE_RE = /^[6-9]\d{9}$/;
  * With `riderAreas` it is the Dukaan Rider signup: the rider also picks the area they will work in.
  */
 export function SignupForm({ riderAreas, partner = false, referrer = false, referralCode = null }: { riderAreas?: { id: string; city: string; state: string; shops: number }[]; partner?: boolean; /** Refer & Earn signup. */ referrer?: boolean; /** Partner signup: show the referral code box, filled from the link ("" = empty). null hides it. */ referralCode?: string | null } = {}) {
-  const router = useRouter();
   const rider = !!riderAreas;
   // Dukaan Partner: a shop owner signing up their shop (free plan).
   const [shopName, setShopName] = useState("");
@@ -123,8 +123,7 @@ export function SignupForm({ riderAreas, partner = false, referrer = false, refe
         await api("/auth/signup", { body: { name: name.trim(), phone, email: email.trim(), password, verificationToken: token } });
         toast.success("Welcome to Dukaan Express!");
       }
-      router.replace(next);
-      router.refresh();
+      openSignedIn(next);
     } catch (err) {
       toast.error(errorMessage(err));
       if (err instanceof Error && /verif/i.test(err.message)) changeEmail();

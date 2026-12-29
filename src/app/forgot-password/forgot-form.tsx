@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -9,10 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DevCodeNotice, PasswordHint, PasswordInput, passwordOk } from "@/components/shared/auth-fields";
 import { api, errorMessage } from "@/lib/api-client";
+import { openSignedIn } from "@/lib/open-signed-in";
 
 /** Forgot password for any account with an email (customers, shop owners, admins). */
 export function ForgotPasswordForm() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [step, setStep] = useState<"email" | "reset">("email");
   const [devCode, setDevCode] = useState<string | null>(null);
@@ -49,8 +48,7 @@ export function ForgotPasswordForm() {
     try {
       const r = await api<{ redirect: string }>("/auth/password/reset", { body: { email: email.trim(), code, newPassword: password } });
       toast.success("Password updated. You're logged in.");
-      router.replace(r.redirect);
-      router.refresh();
+      openSignedIn(r.redirect);
     } catch (err) {
       toast.error(errorMessage(err));
       setBusy(false);

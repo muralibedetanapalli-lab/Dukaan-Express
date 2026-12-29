@@ -2,16 +2,16 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, errorMessage } from "@/lib/api-client";
+import { openSignedIn } from "@/lib/open-signed-in";
 
 export function StaffLoginForm({ showRiderSignup = true, showPartnerSignup = true, showReferrals = false }: { showRiderSignup?: boolean; showPartnerSignup?: boolean; showReferrals?: boolean }) {
-  const router = useRouter();
   const next = useSearchParams().get("next");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -24,8 +24,7 @@ export function StaffLoginForm({ showRiderSignup = true, showPartnerSignup = tru
     try {
       const r = await api<{ redirect: string }>("/auth/staff/login", { body: { email, password } });
       const target = next && next.startsWith(r.redirect) ? next : r.redirect;
-      router.replace(target);
-      router.refresh();
+      openSignedIn(target);
     } catch (err) {
       toast.error(errorMessage(err));
       setBusy(false);
