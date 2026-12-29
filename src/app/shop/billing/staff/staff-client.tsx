@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
-import { KeyRound, Loader2, UserPlus, Users } from "lucide-react";
+import { KeyRound, Loader2, UserCog, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -13,10 +13,11 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { EmptyState } from "@/components/shared/misc";
+import { Pill } from "@/components/shared/status-badge";
 import { api, errorMessage } from "@/lib/api-client";
+import { permissionsLabel, type StaffAccessKind as Access, type StaffPermissions } from "@/lib/staff-permissions";
 
-type Access = "BILLING" | "STOCK" | "BOTH" | "WAITER" | "KITCHEN" | "MANAGER";
-type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null; branch: string; branchName: string; access: Access };
+type C = { id: string; name: string | null; email: string | null; phone: string | null; status: "ACTIVE" | "INACTIVE"; lastLoginAt: string | null; branch: string; branchName: string; permissions: StaffPermissions };
 
 const ACCESS: { value: Access; label: string; hint: string }[] = [
   { value: "MANAGER", label: "Manager", hint: "Runs the outlet: billing and inventory, approves refunds and discounts up to your limit (never their own), checks shifts, and sees this outlet's bill checks and reports." },
@@ -78,19 +79,6 @@ export function StaffClient({
     try {
       await api(`/shop/billing/cashiers/${c.id}`, { body: { action: "move", branch } });
       toast.success(`${c.name} now works at ${branches.find((b) => b.key === branch)?.name}. They need to sign in again.`);
-      router.refresh();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function setAccess(c: C, access: Access) {
-    setBusy(c.id + "access");
-    try {
-      await api(`/shop/billing/cashiers/${c.id}`, { body: { action: "access", access } });
-      toast.success(`${c.name}: ${ACCESS.find((a) => a.value === access)?.label}`);
       router.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
@@ -197,25 +185,16 @@ export function StaffClient({
           cashiers.map((c) => (
             <Card key={c.id} className="flex-row flex-wrap items-center gap-3 p-4">
               <div className="min-w-0 flex-1 basis-48 text-sm">
-                <p className="font-semibold">{c.name}</p>
+                <Link href={`/shop/billing/staff/${c.id}`} className="font-semibold hover:underline">
+                  {c.name}
+                </Link>
                 <p className="truncate text-xs text-muted-foreground">
                   {c.email}
                   {c.phone ? ` · ${c.phone}` : ""} ·{" "}
                   {c.lastLoginAt ? `last signed in ${new Date(c.lastLoginAt).toLocaleDateString("en-IN")}` : "never signed in"}
                 </p>
               </div>
-              <Select value={c.access} onValueChange={(v) => v !== c.access && setAccess(c, v as Access)} disabled={!!busy}>
-                <SelectTrigger size="sm" className="w-44" aria-label={`${c.name}'s access`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ACCESS.map((a) => (
-                    <SelectItem key={a.value} value={a.value} disabled={!!locked(a.value) && a.value !== c.access}>
-                      {a.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Pill tone="primary" className="whitespace-normal">{permissionsLabel(c.permissions)}</Pill>
               {branches.length > 0 && (
                 <Select value={c.branch} onValueChange={(v) => v !== c.branch && move(c, v)} disabled={!!busy}>
                   <SelectTrigger size="sm" className="w-36" aria-label={`${c.name}'s branch`}>
@@ -230,6 +209,11 @@ export function StaffClient({
                   </SelectContent>
                 </Select>
               )}
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/shop/billing/staff/${c.id}`}>
+                  <UserCog className="size-4" /> Details & role
+                </Link>
+              </Button>
               <Button size="sm" variant="ghost" onClick={() => act(c.id, "reset_password")} disabled={!!busy}>
                 <KeyRound className="size-4" /> <span className="hidden sm:inline">Reset password</span>
               </Button>

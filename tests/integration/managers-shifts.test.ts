@@ -10,7 +10,7 @@ import { addExpense, billingContext, closeDay, createCashier, daySummary, istDat
 import { addKhataEntry } from "@/server/services/khata";
 import { planSettings } from "@/server/services/plan";
 import { closeShift, listShifts, moveCash, myShift, openShift, reviewShift } from "@/server/services/shifts";
-import type { StaffAccessKind } from "@/server/services/staff-access";
+import type { StaffAccessKind } from "@/lib/staff-permissions";
 import { fixture, resetDb } from "./helpers";
 
 const asUser = (a: Partial<SessionUser> & { id: string; role: string }) => a as unknown as SessionUser;
@@ -103,7 +103,7 @@ describe("managers", () => {
     await expect(reviewEvent(r.manager, ev.id, null)).rejects.toThrow(/not yours/);
     await reviewEvent(r.owner, ev.id, null);
     await setCashierAccess(r.owner, r.cashier.id, "MANAGER");
-    expect((await listCashiers(r.owner)).find((c) => c.id === r.cashier.id)?.access).toBe("MANAGER");
+    expect((await listCashiers(r.owner)).find((c) => c.id === r.cashier.id)?.permissions).toEqual({ bill: true, stock: true, wait: false, kitchen: false, manage: true });
     await updateBillingSettings(r.owner, { managerLimit: 100_000 });
     await updateBillingSettings(r.owner, { managerLimit: 100_000 }); // nothing changed: nothing written
     const types = (await db.billEvent.findMany({ where: { type: { in: ["ACCESS_CHANGED", "RULES_CHANGED"] } }, orderBy: { createdAt: "asc" } })).map((e) => [e.type, e.details]);

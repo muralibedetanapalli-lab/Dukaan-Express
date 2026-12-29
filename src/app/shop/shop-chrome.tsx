@@ -69,11 +69,12 @@ type Link_ = { href: string; label: string; icon: (typeof ITEMS)["home"]["icon"]
 export type StaffAccess = { bill: boolean; stock: boolean; wait?: boolean; kitchen?: boolean; manage?: boolean };
 
 /** Restaurant screens this person can open (owners see Waiters too). */
-function restaurantLinks(plan: ShopPlanInfo, who: "owner" | "counter" | "waiter" | "kitchen"): Link_[] {
+function restaurantLinks(plan: ShopPlanInfo, staff: StaffAccess | "owner"): Link_[] {
+  const owner = staff === "owner";
   const out: Link_[] = [];
-  if (plan.tables && who !== "kitchen") out.push({ ...ITEMS.tables, exact: true });
-  if (plan.kitchen && who !== "waiter") out.push(ITEMS.kitchen);
-  if (plan.tables && plan.waiters && who === "owner") out.push(ITEMS.waiters);
+  if (plan.tables && (owner || staff.bill || staff.wait)) out.push({ ...ITEMS.tables, exact: true });
+  if (plan.kitchen && (owner || staff.bill || staff.kitchen)) out.push(ITEMS.kitchen);
+  if (plan.tables && plan.waiters && owner) out.push(ITEMS.waiters);
   return out;
 }
 
@@ -85,12 +86,11 @@ function webSections(mode: Mode, cashier: boolean, ownMenu: boolean, multiBranch
     billingLinks({ owner, ownMenu, transfers, accounts: plan.accounts, manager: cashier && !!staff.manage, shifts: plan.shifts }).map((t) => ({ ...t, exact: t.href === "/shop/billing" }));
   if (cashier) {
     const stock = staff.stock && plan.inventory;
-    const restaurant = restaurantLinks(plan, staff.bill ? "counter" : staff.wait ? "waiter" : staff.kitchen ? "kitchen" : "counter");
-    const showRestaurant = restaurant.length > 0 && (staff.bill || staff.wait || staff.kitchen);
+    const restaurant = restaurantLinks(plan, staff);
     return [
-      ...(showRestaurant ? [{ title: "Restaurant", items: restaurant }] : []),
+      ...(restaurant.length ? [{ title: "Restaurant", items: restaurant }] : []),
       ...(staff.bill ? [{ title: stock ? "Billing" : undefined, items: billing(false, multiBranch && plan.inventory && !stock) }] : []),
-      ...(stock ? [{ title: staff.bill ? "Inventory" : undefined, items: staffStock(multiBranch) }] : []),
+      ...(stock ? [{ title: staff.bill || restaurant.length ? "Inventory" : undefined, items: staffStock(multiBranch) }] : []),
       { title: "Help", items: [ITEMS.help] },
     ];
   }
@@ -147,10 +147,10 @@ export function ShopChrome({
   if (refer && !cashier) sections.push({ title: "Grow", items: [ITEMS.refer] });
   const branchLabel = multiBranch ? branch!.name : null;
   // Staff with inventory get bottom tabs on phones (billing staff use the billing tabs on each billing screen).
-  const staffRestaurant = restaurantLinks(plan, staff.bill ? "counter" : staff.wait ? "waiter" : staff.kitchen ? "kitchen" : "counter");
+  const staffRestaurant = restaurantLinks(plan, staff);
   const staffNav =
     !staff.bill && (staff.wait || staff.kitchen)
-      ? staffRestaurant
+      ? [...staffRestaurant, ...(staff.stock && plan.inventory ? staffStock(multiBranch) : [])]
       : staff.stock && plan.inventory
         ? [...(staff.bill ? [ITEMS.billing, ...staffRestaurant] : []), ...staffStock(multiBranch)]
         : staffRestaurant.length && staff.bill

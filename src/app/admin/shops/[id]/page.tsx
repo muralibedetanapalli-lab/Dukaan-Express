@@ -15,6 +15,9 @@ import { ShopForm } from "../shop-form";
 import { regionFor } from "@/server/services/dealer";
 import { ShopDealerCard } from "./shop-dealer";
 import { ShopPlanCard } from "./shop-plan";
+import { ShopStaffCard } from "./shop-staff";
+import { getSessionUser } from "@/server/auth/session";
+import { listShopStaff } from "@/server/services/shop-staff";
 import { ShopReferrerCard } from "./shop-referrer";
 import { branchesOf } from "@/server/services/branches";
 import { ErpLink } from "@/components/admin/erp-link";
@@ -57,6 +60,7 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
   // Billing-only shops: counter bills instead of online orders (no commission on them).
   const bills = shop.mode === "BILLING" ? await db.bill.aggregate({ where: { shopId: id, status: "PAID" }, _sum: { total: true }, _count: true }) : null;
   const regionDealer = shop.address ? (regionFor(areas, shop.address) as (typeof areas)[number] | null)?.dealerId ?? null : null;
+  const staff = await listShopStaff((await getSessionUser())!, id);
   const a = shop.address;
 
   return (
@@ -98,7 +102,7 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
         shopId={id}
         selfSignup={shop.selfSignup}
         outlets={(await branchesOf(shop)).length}
-        staff={await db.shopStaff.count({ where: { shopId: id, user: { deletedAt: null, status: "ACTIVE" } } })}
+        staff={staff.filter((s) => s.status === "ACTIVE").length}
         initial={{
           plan: shop.plan,
           moduleInventory: shop.moduleInventory,
@@ -111,6 +115,7 @@ export default async function AdminShopPage({ params }: { params: Promise<{ id: 
           validUntil: shop.planValidUntil ? istDate(shop.planValidUntil) : null,
         }}
       />
+      {(shop.mode !== "ONLINE" || staff.length > 0) && <ShopStaffCard shopId={id} staff={staff} />}
       <ShopDealerCard
         shopId={id}
         dealerId={shop.dealerId}

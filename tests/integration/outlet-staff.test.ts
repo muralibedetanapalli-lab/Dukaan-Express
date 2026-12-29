@@ -11,6 +11,7 @@ vi.mock("next/headers", () => ({
 }));
 
 import { db } from "@/server/db";
+import { roleOf } from "@/lib/staff-permissions";
 import type { SessionUser } from "@/server/auth/session";
 import { billingContext, createCashier, listCashiers, setCashierAccess, syncBills } from "@/server/services/billing";
 import { addBranch, cancelTransfer, listTransfers, sendTransfer } from "@/server/services/branches";
@@ -69,7 +70,7 @@ describe("outlet staff logins and menu-item transfers", () => {
     // The owner makes one login per outlet: the kitchen manages stock, the counter only bills.
     const k = await createCashier(owner, { name: "Kitchen", email: "kitchen@t.in", branch: "main", access: "STOCK" });
     const c = await createCashier(owner, { name: "Counter", email: "counter@t.in", branch: outlet.id, access: "BILLING" });
-    expect((await listCashiers(owner)).map((x) => [x.name, x.branchName, x.access])).toEqual([
+    expect((await listCashiers(owner)).map((x) => [x.name, x.branchName, roleOf(x.permissions)])).toEqual([
       ["Kitchen", "Central kitchen", "STOCK"],
       ["Counter", "Banjara Hills", "BILLING"],
     ]);

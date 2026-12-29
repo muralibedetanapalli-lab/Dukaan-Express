@@ -21,7 +21,9 @@ import { freeSeats } from "./seating";
 import { cashBackForCancel, NO_SHIFT, shiftAt, shiftForCash, shiftsOfDay } from "./shifts";
 import { raiseAlerts } from "./alerts";
 import { alertRules, ALERT_KEYS, type AlertRules } from "@/lib/alerts";
-import { canManage, isOwner, requireBilling, STAFF_ACCESS, type StaffAccessKind } from "./staff-access";
+import { ROLE_PERMISSIONS, STAFF_ACCESS, type StaffAccessKind } from "@/lib/staff-permissions";
+import { requirePermissionModules, setStaffPermissions, toFlags, toPermissions } from "./shop-staff";
+import { canManage, isOwner, requireBilling } from "./staff-access";
 import { sendWelcome } from "./welcome";
 
 /**
@@ -896,24 +898,6 @@ export const zCashier = z.object({
   access: z.enum(STAFF_ACCESS).optional(),
 });
 
-/** What an outlet login can do, as stored (canBill / canStock). */
-const accessFlags = (a: StaffAccessKind | undefined) => ({
-  canBill: a === undefined || a === "BILLING" || a === "BOTH" || a === "MANAGER",
-  canStock: a === "STOCK" || a === "BOTH" || a === "MANAGER",
-  canWait: a === "WAITER",
-  canKitchen: a === "KITCHEN",
-  canManage: a === "MANAGER",
-});
-const accessOf = (s: { canBill: boolean; canStock: boolean; canWait: boolean; canKitchen: boolean; canManage: boolean }): StaffAccessKind =>
-  s.canManage ? "MANAGER" : s.canBill && s.canStock ? "BOTH" : s.canStock ? "STOCK" : s.canWait ? "WAITER" : s.canKitchen ? "KITCHEN" : "BILLING";
-/** Waiter and kitchen logins come with their modules. */
-function requireAccessModules(shop: Parameters<typeof requireModule>[0], flags: ReturnType<typeof accessFlags>) {
-  // A manager gets inventory if the shop has it.
-  if (flags.canStock && !flags.canManage) requireModule(shop, "inventory");
-  if (flags.canWait) requireModule(shop, "waiters");
-  if (flags.canKitchen) requireModule(shop, "kitchen");
-}
-
 export async function listCashiers(user: SessionUser) {
   requireOwner(user);
   const { shop, branches } = await billingScope(user);
@@ -924,7 +908,7 @@ export async function listCashiers(user: SessionUser) {
   });
   return rows.map((r) => {
     const b = branches.find((x) => x.id === r.branchId) ?? branches[0];
-    return { ...r.user, branch: b.key, branchName: b.name, access: accessOf(r) };
+    return { ...r.user, branch: b.key, branchName: b.name, permissions: toPermissions(r) };
   });
 }
 
@@ -933,8 +917,8 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
   const { shop, branch, branches } = await billingScope(user);
   const at = input.branch ? branches.find((b) => b.key === input.branch) : branch;
   if (!at) throw notFound("Branch");
-  const flags = accessFlags(input.access);
-  requireAccessModules(shop, flags);
+  const permissions = ROLE_PERMISSIONS[input.access ?? "BILLING"];
+  requirePermissionModules(shop, permissions);
   requireStaffRoom(shop, await activeStaffCount(shop.id));
   const password = input.password || temporaryPassword();
   if (!passwordPolicy.test(password)) throw badRequest(passwordPolicy.message);
@@ -947,7 +931,7 @@ export async function createCashier(user: SessionUser, input: z.infer<typeof zCa
       email: input.email,
       phone: input.phone || null,
       passwordHash: await hashPassword(password),
-      shopStaff: { create: { shopId: shop.id, branchId: at.id, createdById: user.id, ...flags } },
+      shopStaff: { create: { shopId: shop.id, branchId: at.id, createdById: user.id, ...toFlags(permissions) } },
     },
   });
   await audit(actorOf(user), "cashier.create", "User", u.id, { after: { name: input.name, email: input.email, shopId: shop.id, branch: at.name, access: input.access ?? "BILLING" } });
@@ -974,15 +958,11 @@ export async function setCashierActive(user: SessionUser, cashierId: string, act
   return { ok: true };
 }
 
-/** Change what a staff login can do. It takes effect on their next page load. */
+/** Give a staff login one of the ready-made roles. */
 export async function setCashierAccess(user: SessionUser, cashierId: string, access: StaffAccessKind) {
-  const staff = await ownCashier(user, cashierId);
-  const flags = accessFlags(access);
-  requireAccessModules(await billingShopFor(user), flags);
-  await db.shopStaff.update({ where: { id: staff.id }, data: flags });
-  await audit(actorOf(user), "cashier.access", "User", staff.userId, { before: { access: accessOf(staff) }, after: { access } });
-  if (accessOf(staff) !== access) await recordBillEvents(db, user, [{ shopId: staff.shopId, branchId: staff.branchId, type: "ACCESS_CHANGED", details: { person: staff.user.name, was: accessOf(staff), now: access } }]);
-  return { ok: true };
+  requireOwner(user);
+  requirePermissionModules(await billingShopFor(user), ROLE_PERMISSIONS[access]);
+  return setStaffPermissions(user, null, cashierId, ROLE_PERMISSIONS[access]);
 }
 
 export async function resetCashierPassword(user: SessionUser, cashierId: string) {

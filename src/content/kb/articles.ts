@@ -258,7 +258,16 @@ In **Billing → Staff logins** the owner adds a login for each person. Each log
 | **Billing + inventory** | A small outlet run by one person | Both |
 | **Manager** | The person in charge of an outlet | Both, and approve refunds and discounts up to your limit, check shifts and alerts, and see this outlet's reports |
 
-Staff sign in at the same **Staff login** with their email and password, and land on the right screen. The owner can change a login's outlet or access at any time from the same list, reset its password, or switch it off.
+### See a person's details and change their role
+
+1. In **Staff logins**, tap **Details & role** next to the person.
+2. You see their contact details, outlet, last sign-in, the bills they made, and every change to their login.
+3. Under **Role and permissions**, pick a role, or tick exactly what they can do. For example, tick **Waiter** and **Kitchen** for someone who does both.
+4. Tap **Save permissions**. It applies on the next page they open.
+
+**Manager** always includes billing. Some ticks need their module on your plan: inventory, waiter management or kitchen KOT.
+
+Staff sign in at the same **Staff login** with their email and password, and land on the right screen. The owner can also change a login's outlet from the list, reset its password, or switch it off.
 
 > Inventory access needs the **Standard** or **Pro** plan.
 

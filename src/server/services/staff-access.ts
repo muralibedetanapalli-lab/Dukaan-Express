@@ -3,7 +3,8 @@ import { forbidden } from "@/server/errors";
 import type { SessionUser } from "@/server/auth/session";
 
 /**
- * Outlet staff logins (role CASHIER) work at their one outlet as one of:
+ * Outlet staff logins (role CASHIER) work at their one outlet with any mix of permissions (src/lib/staff-permissions.ts).
+ * The ready-made roles:
  * - BILLING: counter billing (also takes table orders and sees the kitchen screen);
  * - STOCK: inventory and transfers (e.g. a central kitchen); BOTH: billing + inventory;
  * - WAITER: takes table orders and sends them to the kitchen (Waiter management module);
@@ -47,7 +48,3 @@ export function requireKitchen(u: U) {
 /** Where a staff login starts. */
 export const staffHome = (u: U) =>
   canBill(u) ? "/shop/billing" : u.role === "CASHIER" && u.staffCanWait ? "/shop/tables" : u.role === "CASHIER" && u.staffCanKitchen ? "/shop/kitchen" : "/shop/stock";
-
-/** The access choices the owner picks for a staff login. */
-export const STAFF_ACCESS = ["BILLING", "STOCK", "BOTH", "WAITER", "KITCHEN", "MANAGER"] as const;
-export type StaffAccessKind = (typeof STAFF_ACCESS)[number];
