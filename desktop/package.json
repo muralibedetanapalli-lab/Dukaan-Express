@@ -21,6 +21,7 @@
   "build": {
     "appId": "com.thedukaanexpress.partner",
     "productName": "Dukaan Partner",
+    "publish": null,
     "files": [
       "main.js",
       "preload.js",
