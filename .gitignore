@@ -24,3 +24,7 @@ mobile/*/www
 mobile/*/android/keystore.properties
 mobile/*/android/local.properties
 mobile/*/android/app/google-services.json
+
+# Windows app
+desktop/node_modules
+desktop/dist

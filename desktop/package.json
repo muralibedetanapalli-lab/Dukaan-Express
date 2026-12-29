@@ -1,0 +1,60 @@
+{
+  "name": "dukaan-partner-desktop",
+  "productName": "Dukaan Partner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dukaan Partner for Windows: the shop panel with direct bill and kitchen printing",
+  "author": "Dukaan Express",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "build": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "koffi": "^3.5.1"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.thedukaanexpress.partner",
+    "productName": "Dukaan Partner",
+    "files": [
+      "main.js",
+      "preload.js",
+      "rules.js",
+      "printers.js",
+      "offline.html",
+      "build/icon.png"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "runAfterFinish": true,
+      "artifactName": "Dukaan-Partner-Setup-${version}.${ext}"
+    },
+    "electronLanguages": [
+      "en-US",
+      "en-GB",
+      "hi",
+      "te"
+    ]
+  }
+}

@@ -164,7 +164,7 @@ In **Printer & settings**, the owner chooses what the counter bills from:
 - **Printer & settings** has the shop logo printed at the top of bills, a thank-you line, token numbers that restart every day, and automatic printing after each bill.
 - Shops not registered for GST can turn on **Bills without GST (Bill of Supply)**.
 
-See also [Bluetooth bill printer](kb:printer) and [Close day and reports](kb:close-day-and-reports).
+See also [Bill printer](kb:printer) and [Close day and reports](kb:close-day-and-reports).
 `;
 
 const khata = `
@@ -322,6 +322,19 @@ Dukaan Partner prints bills on **Bluetooth thermal printers** (58 mm and 80 mm).
 
 Turn on **Print automatically after each bill** to print without tapping.
 
+## On a Windows PC
+
+The **Dukaan Partner app for Windows** prints straight to the printer, with no print window. Ask the Dukaan Express team for the installer. It uses the same login as your phone.
+
+1. **USB printer:** install its Windows driver. **Bluetooth printer:** pair it in Windows **Settings → Bluetooth**.
+2. Open **Billing → Printer & settings** and choose the **Bill printer**. For a **network (LAN)** printer, open **Printer not in the list?** and type its IP address.
+3. Pick the paper width and tap **Print a test page**.
+4. Choose a **Kitchen printer** too if you print kitchen tickets. It can be the same printer.
+
+You can also have the **cash drawer** open after a cash bill, fill the whole screen, and open the app when the PC starts.
+
+> Open **New bill** once with internet on each PC. After that the app opens for billing even when the internet is down.
+
 ## On the bill
 
 - **Shop logo** at the top (owner uploads it here)
@@ -412,7 +425,7 @@ export const KB_ARTICLES: KbArticle[] = [
   { slug: "bill-checks", title: "Bill checks: approvals, refunds and what staff changed", summary: "Approve big discounts, refund a bill, and see removed items, cancelled bills and reprints.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 4, body: billChecks },
   { slug: "khata", title: "Khata (customer credit)", summary: "Customers who buy now and pay later: bills, payments, statements, reminders.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 3, body: khata },
   { slug: "close-day-and-reports", title: "Close day and reports", summary: "Count the cash, record expenses, and download reports as Excel or PDF.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: closeDay },
-  { slug: "printer", title: "Bluetooth bill printer", summary: "Pair the printer, test it, and set the logo, tokens and UPI QR.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: printer },
+  { slug: "printer", title: "Bill printer (phone and PC)", summary: "Connect the printer, test it, and set the logo, tokens and UPI QR.", group: "Billing", for: ["owner", "staff", "dealer"], minutes: 2, body: printer },
   { slug: "restaurant-tables-kot", title: "Tables, kitchen KOT and waiters", summary: "Set up tables, take orders, send KOTs to the kitchen screen, and bill a table.", group: "Restaurant", for: ["owner", "staff", "dealer"], minutes: 4, body: restaurant },
   { slug: "outlets-and-staff", title: "Outlets, staff logins and a central kitchen", summary: "More than one outlet, and logins for billing only, inventory, or both.", group: "Outlets and stock", for: ["owner", "dealer"], minutes: 3, body: outletsAndStaff },
   { slug: "inventory-and-transfers", title: "Inventory and transfers", summary: "Raw materials and menu items, stock in and out, sending stock to outlets.", group: "Outlets and stock", for: ["owner", "staff", "dealer"], minutes: 4, body: inventory },

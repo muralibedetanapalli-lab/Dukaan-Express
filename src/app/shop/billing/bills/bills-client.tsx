@@ -14,7 +14,7 @@ import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { logoEscPos, printReceiptInBrowser, receiptEscPos, receiptLines, toBase64, type ReceiptShop } from "@/lib/pos/receipt";
-import { canUseBluetooth, loadPrinter, printBytes } from "@/lib/pos/printer";
+import { canPrintDirect, loadPrinter, printBytes } from "@/lib/pos/printer";
 import { loadQueue } from "@/lib/pos/store";
 import { logEvent } from "@/lib/pos/events";
 import { AdjustDialog } from "./adjust-dialog";
@@ -77,7 +77,7 @@ export function BillsClient({
     const printed = () => logEvent(shop.id, { type: "REPRINT", billRef: b.id, amount: b.total });
     const p = loadPrinter();
     const lines = receiptLines(shop, { ...b, localRef: b.clientId.slice(0, 8), copy: true, cancelled: b.status === "VOID", refunded: refundedOf(b) }, p.width === 80 ? 48 : 32);
-    if (canUseBluetooth() && p.address) {
+    if (canPrintDirect() && p.address) {
       try {
         await printBytes(p.address, toBase64(receiptEscPos(lines, await logoEscPos(shop.logoUrl, p.width))));
         toast.success("Printed");

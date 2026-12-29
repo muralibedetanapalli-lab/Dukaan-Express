@@ -12,8 +12,9 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { api, errorMessage } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
-import { canUseBluetooth, inPartnerApp, loadPrinter, pairedPrinters, printBytes, savePrinter, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
+import { canPrintDirect, desktopApp, inPartnerApp, loadPrinter, NO_PRINTER, pairedPrinters, printBytes, savePrinter, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
 import { logoEscPos, printReceiptInBrowser, receiptEscPos, toBase64 } from "@/lib/pos/receipt";
+import { PcPrinters } from "./pc-printers";
 import { upiPayLink, UPI_ID_RE } from "@/lib/pos/upi";
 import { ImageUploader } from "@/components/shared/image-uploader";
 
@@ -30,7 +31,8 @@ type S = {
 
 export function BillingSettingsClient({ owner, settings }: { owner: boolean; settings: S }) {
   const router = useRouter();
-  const [p, setP] = useState<PrinterSettings>({ address: null, name: null, width: 58, autoPrint: false });
+  const [p, setP] = useState<PrinterSettings>(NO_PRINTER);
+  const [pc, setPc] = useState(false);
   const [bt, setBt] = useState(false);
   const [oldApp, setOldApp] = useState(false);
   const [devices, setDevices] = useState<PrinterDevice[] | null>(null);
@@ -42,8 +44,9 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
     // Read device-only settings after mount (they live in this phone's storage).
     const t = setTimeout(() => {
       setP(loadPrinter());
-      setBt(canUseBluetooth());
-      setOldApp(!canUseBluetooth() && inPartnerApp());
+      setPc(!!desktopApp());
+      setBt(canPrintDirect());
+      setOldApp(!canPrintDirect() && inPartnerApp());
     }, 0);
     return () => clearTimeout(t);
   }, []);
@@ -109,6 +112,9 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
+      {pc ? (
+        <PcPrinters settings={p} onChange={update} testLines={testLines} logoUrl={settings.logoUrl} />
+      ) : (
       <Card className="gap-3 p-4">
         <p className="flex items-center gap-2 font-semibold">
           <Printer className="size-4 text-primary" /> Bill printer (this device)
@@ -157,7 +163,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
             </p>
           ) : (
             <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
-              On this device bills print through the normal print screen. For a Bluetooth bill printer, use the latest <b>Dukaan Partner</b> app on Android.
+              On this device bills print through the normal print screen. To print straight to a bill printer, use the <b>Dukaan Partner</b> app for Android or Windows.
             </p>
           )
         )}
@@ -189,6 +195,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
           <Printer className="size-4" /> Print a test page
         </Button>
       </Card>
+      )}
 
       <Card className="gap-3 p-4">
         <p className="flex items-center gap-2 font-semibold">

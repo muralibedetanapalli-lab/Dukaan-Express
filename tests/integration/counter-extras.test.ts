@@ -7,6 +7,7 @@ import type { SessionUser } from "@/server/auth/session";
 import { billingContext, updateBillingSettings, zBillingSettings } from "@/server/services/billing";
 import { addStockCategory, addStockItem } from "@/server/services/stock";
 import { rasterBytes, receiptEscPos } from "@/lib/pos/receipt";
+import { kotEscPos } from "@/lib/pos/kot";
 import { upiPayLink, UPI_ID_RE } from "@/lib/pos/upi";
 import { fixture, resetDb } from "./helpers";
 
@@ -74,6 +75,13 @@ describe("counter billing: UPI QR, loose items, logo", () => {
     expect([...bytes.slice(0, 5)]).toEqual([0x1b, 0x40, 0x1b, 0x61, 1]);
     expect([...bytes.slice(5, 9)]).toEqual([0x1d, 0x76, 0x30, 0x00]);
   });
+});
+
+it("kitchen tickets for a thermal printer: plain letters, notes and cancelled items", () => {
+  const text = Buffer.from(
+    kotEscPos({ shopName: "Balaji", branchName: "Main", number: 7, tableName: "T4", at: "2026-12-28T12:00:00Z", by: "Ravi", items: [{ name: "Masala Dosa", quantity: 2, note: "less spicy" }, { name: "Tea", quantity: 1, note: null, cancelled: true }] }),
+  ).toString("latin1");
+  for (const s of ["KOT 7", "T4", "05:30 pm - Ravi", "2 x Masala Dosa", "> less spicy", "1 x Tea (CANCELLED)", "Balaji - Main"]) expect(text).toContain(s);
 });
 
 describe("receipt lines for loose items", () => {

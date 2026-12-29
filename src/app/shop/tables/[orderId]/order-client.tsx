@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { logEvent } from "@/lib/pos/events";
-import { printKot, type KotPrint } from "@/lib/pos/kot";
+import { kotPrintsItself, printKot, type KotPrint } from "@/lib/pos/kot";
 import { newClientId } from "@/lib/pos/store";
 import { cn } from "@/lib/utils";
 import type { HoldView } from "@/server/services/holds";
@@ -105,7 +105,8 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
       }
       if (kitchen) {
         const r = await api<{ kot: KotPrint }>(`/shop/tables/orders/${o.id}/kot`, { method: "POST", body: { tableId: o.tables.some((t) => t.id === serveAt) ? serveAt : null } });
-        toast.success(`KOT ${r.kot.number} sent to the kitchen`, { action: { label: "Print", onClick: () => printKot(r.kot) } });
+        if (kotPrintsItself()) void printKot(r.kot);
+        toast.success(`KOT ${r.kot.number} sent to the kitchen`, kotPrintsItself() ? undefined : { action: { label: "Print", onClick: () => printKot(r.kot) } });
       } else toast.success("Added to the order");
       await refresh();
       setDraft([]);

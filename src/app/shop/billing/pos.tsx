@@ -22,7 +22,7 @@ import { upiPayLink } from "@/lib/pos/upi";
 import { flushEvents, logEvent } from "@/lib/pos/events";
 import { overDiscountLimit, removedFromOrder, type RemovedLine } from "@/lib/bill-checks";
 import type { ApprovalView } from "@/server/services/bill-control";
-import { canUseBluetooth, loadPrinter, printBytes } from "@/lib/pos/printer";
+import { canPrintDirect, desktopApp, loadPrinter, openDrawer, printBytes } from "@/lib/pos/printer";
 import { billErrorText, MAX_BILL_TOTAL, isRefused, MAX_ITEM_PRICE, sendBills } from "@/lib/pos/sync";
 import {
   istToday,
@@ -250,7 +250,7 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
 
   // Keep the logo ready for the Bluetooth printer, so bills print it even offline.
   useEffect(() => {
-    if (ctx.shop.logoUrl && canUseBluetooth()) void logoEscPos(ctx.shop.logoUrl, loadPrinter().width);
+    if (ctx.shop.logoUrl && canPrintDirect()) void logoEscPos(ctx.shop.logoUrl, loadPrinter().width);
   }, [ctx.shop.logoUrl]);
 
   // If the page itself was served from the offline cache, the newest saved catalogue may be fresher.
@@ -613,7 +613,10 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     }
     void sync();
     const printer = loadPrinter();
-    if (printer.autoPrint && printer.address && canUseBluetooth()) void print(r);
+    if (printer.address && canPrintDirect()) {
+      if (printer.drawer && r.paymentMode === "CASH") void openDrawer(printer.address).catch(() => {}); // the bill's own print reports a printer problem
+      if (printer.autoPrint) void print(r);
+    }
   }
 
   /** The first print of a bill is its original; any more are recorded and marked as copies. */
@@ -629,18 +632,18 @@ export function Pos({ initial, tableOrder: tableOrderIn = null, tableError = nul
     const width = printer.width === 80 ? 48 : 32;
     const shopR = { name: ctx.shop.name, address: ctx.shop.address, phone: ctx.shop.phone, gstin: ctx.shop.gstin, footer: ctx.shop.footer, nonGst: ctx.shop.nonGst };
     const body = receiptLines(shopR, { ...r, localRef: r.localRef.slice(0, 8).toUpperCase() }, width);
-    if (canUseBluetooth() && printer.address) {
+    if (canPrintDirect() && printer.address) {
       try {
         const logo = await logoEscPos(ctx.shop.logoUrl, printer.width);
         await printBytes(printer.address, toBase64(receiptEscPos(body, logo)));
         printed();
         toast.success("Printed");
       } catch (e) {
-        toast.error(`Printer: ${errorMessage(e)}. Check it's on and paired.`);
+        toast.error(desktopApp() ? errorMessage(e) : `Printer: ${errorMessage(e)}. Check it's on and paired.`);
       }
       return;
     }
-    if (canUseBluetooth() && !printer.address) toast.message("Choose your Bluetooth printer in Printer & settings. Opening the phone's print screen instead.");
+    if (canPrintDirect() && !printer.address) toast.message(`Choose your printer in Printer & settings. Opening the ${desktopApp() ? "Windows" : "phone's"} print screen instead.`);
     printReceiptInBrowser(body, printer.width, ctx.shop.logoUrl);
     printed();
   }

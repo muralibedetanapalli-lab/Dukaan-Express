@@ -16,3 +16,4 @@ scripts/dist
 src/generated
 *.log
 mobile
+desktop

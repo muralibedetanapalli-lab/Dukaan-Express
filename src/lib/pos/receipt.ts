@@ -32,7 +32,7 @@ export type Line = { text: string; align?: "left" | "center" | "right"; bold?: b
 const rs = (paise: number) => (paise / 100).toFixed(2);
 const qty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
 // Thermal printer fonts can't print ₹ or most non-ASCII characters.
-const ascii = (s: string) =>
+export const ascii = (s: string) =>
   s
     .replace(/₹/g, "Rs.")
     .replace(/[‘’]/g, "'")

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>Dukaan Partner</title>
+<style>
+  html,body{margin:0;height:100%;font-family:Segoe UI,system-ui,sans-serif;background:#f7faf7;color:#14261c}
+  main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}
+  .logo{width:72px;height:72px;border-radius:20px;background:#0f3d24;display:grid;place-items:center}
+  h1{font-size:20px;margin:8px 0 0} p{margin:0;color:#56695e;max-width:360px;line-height:1.5}
+  button{border:2px solid #0f3d24;border-radius:12px;background:#0f3d24;color:#fff;font:700 16px Segoe UI,sans-serif;padding:12px 28px;cursor:pointer}
+  [hidden]{display:none}
+</style>
+</head>
+<body><main>
+  <div class="logo"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>
+  <h1 id="h">Opening Dukaan Partner…</h1>
+  <div id="off" hidden><p>Can't reach Dukaan Partner. Check this PC's internet connection. It tries again by itself.</p><br /><button id="again">Try again</button></div>
+</main>
+<script>
+  var q = new URLSearchParams(location.search), start = q.get("start") || "";
+  function go() { if (/^https?:\/\//.test(start)) location.href = start; }
+  if (q.get("offline")) {
+    document.getElementById("h").textContent = "You're offline";
+    document.getElementById("off").hidden = false;
+    document.getElementById("again").onclick = go;
+    window.addEventListener("online", go);
+    setTimeout(go, 15000);
+  }
+</script>
+</body>
+</html>

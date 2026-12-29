@@ -1,4 +1,7 @@
-import { printReceiptInBrowser, type Line } from "./receipt";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api-client";
+import { canPrintDirect, loadPrinter, printBytes } from "./printer";
+import { ascii, printReceiptInBrowser, receiptEscPos, toBase64, type Line } from "./receipt";
 
 /** What a kitchen order ticket carries (see restaurant.ts `kotTicket`). */
 export type KotPrint = {
@@ -31,4 +34,19 @@ export function kotLines(k: KotPrint): Line[] {
   ];
 }
 
-export const printKot = (k: KotPrint) => printReceiptInBrowser(kotLines(k));
+/** The kitchen printer chosen on this PC, or null (tickets then use the normal print screen). */
+const kitchenPrinter = () => (canPrintDirect() ? loadPrinter().kitchen : null);
+export const kotPrintsItself = () => !!kitchenPrinter()?.auto;
+
+/** ESC/POS bytes for a ticket. Dots become dashes: thermal printers only know plain letters. */
+export const kotEscPos = (k: KotPrint) => receiptEscPos(kotLines(k).map((l) => ({ ...l, text: ascii(l.text.replace(/·/g, "-")) })));
+
+export async function printKot(k: KotPrint) {
+  const to = kitchenPrinter();
+  if (!to) return printReceiptInBrowser(kotLines(k));
+  try {
+    await printBytes(to.address, toBase64(kotEscPos(k)));
+  } catch (e) {
+    toast.error(`KOT ${k.number} didn't print: ${errorMessage(e)}`, { duration: 20000, action: { label: "Try again", onClick: () => void printKot(k) } });
+  }
+}
