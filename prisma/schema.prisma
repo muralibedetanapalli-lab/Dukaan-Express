@@ -2174,26 +2174,28 @@ enum KotStatus {
 
 /// Kitchen order ticket: the items sent to the kitchen in one go. Numbered per outlet per day.
 model Kot {
-  id           String           @id @default(cuid())
-  shopId       String
-  shop         Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  branchId     String?
-  branch       ShopBranch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  branchKey    String           @default("") // branch id; "" = the main branch (for the daily number)
-  businessDate String // YYYY-MM-DD (IST)
-  number       Int
-  orderId      String
-  order        TableOrder       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  tableName    String
-  serveAt      String? // joined tables: the one these items go to
-  status       KotStatus        @default(NEW)
-  sentById     String
-  sentByName   String?
-  createdAt    DateTime         @default(now())
-  startedAt    DateTime?
-  readyAt      DateTime?
-  servedAt     DateTime?
-  items        TableOrderItem[]
+  id             String           @id @default(cuid())
+  shopId         String
+  shop           Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branchId       String?
+  branch         ShopBranch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  branchKey      String           @default("") // branch id; "" = the main branch (for the daily number)
+  businessDate   String // YYYY-MM-DD (IST)
+  number         Int
+  orderId        String
+  order          TableOrder       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tableName      String
+  serveAt        String? // joined tables: the one these items go to
+  status         KotStatus        @default(NEW)
+  sentById       String
+  sentByName     String?
+  createdAt      DateTime         @default(now())
+  startedAt      DateTime?
+  readyAt        DateTime?
+  servedAt       DateTime?
+  printClaimedAt DateTime? // a PC took it to print; free again after a minute if it never printed
+  printedAt      DateTime? // printed by itself on the kitchen printer
+  items          TableOrderItem[]
 
   @@unique([shopId, branchKey, businessDate, number])
   @@index([shopId, branchId, status])

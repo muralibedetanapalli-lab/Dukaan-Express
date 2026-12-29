@@ -10,7 +10,9 @@ import {
   addOrderItems,
   addTables,
   changeOrderItem,
+  finishKotPrint,
   kitchenBoard,
+  nextKotToPrint,
   openOrder,
   orderForBill,
   sendKot,
@@ -60,6 +62,52 @@ describe("restaurant modules", () => {
     await expect(tableFloor(owner)).rejects.toMatchObject({ status: 403 });
     await expect(login(owner, "WAITER")).rejects.toMatchObject({ status: 403 });
     await expect(login(owner, "KITCHEN")).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("a waiter's ticket is printed once, by one PC, and again only if it failed", async () => {
+    const { f, owner, dosa, tea } = await restaurant();
+    await addTables(owner, { prefix: "T", from: 1, count: 1, area: "", seats: 4 });
+    const waiter = await login(owner, "WAITER");
+    const counter = await login(owner, "BILLING");
+    const { id: orderId } = await openOrder(waiter, { tableId: (await tableFloor(waiter)).tables[0].id, guests: 2 } as Parameters<typeof openOrder>[1]);
+    const send = async (id: string) => {
+      await addOrderItems(waiter, orderId, { items: [{ source: "menu", refId: id, quantity: 2, note: "less spicy" }] });
+      return (await sendKot(waiter, orderId)).kot;
+    };
+    expect(await nextKotToPrint(counter)).toBeNull();
+    const one = await send(dosa.id);
+    const two = await send(tea.id);
+
+    // Two PCs ask at the same moment: each gets a different ticket, then there's nothing left.
+    const [a, b] = await Promise.all([nextKotToPrint(counter), nextKotToPrint(owner)]);
+    expect([a!.ticket.number, b!.ticket.number].sort()).toEqual([one.number, two.number]);
+    expect(await nextKotToPrint(counter)).toBeNull();
+    const first = [a!, b!].find((x) => x.ticket.number === one.number)!;
+    const second = [a!, b!].find((x) => x !== first)!;
+    expect(first.ticket).toEqual(one);
+
+    // Printed: never again. Printer off: comes back. A PC that died: comes back after a minute.
+    await finishKotPrint(counter, first.id, true);
+    await finishKotPrint(counter, first.id, false);
+    await finishKotPrint(owner, second.id, false);
+    expect((await nextKotToPrint(counter))!.id).toBe(second.id);
+    expect(await nextKotToPrint(counter)).toBeNull();
+    await db.kot.update({ where: { id: second.id }, data: { printClaimedAt: new Date(Date.now() - 61_000) } });
+    expect((await nextKotToPrint(counter))!.id).toBe(second.id);
+    await db.kot.update({ where: { id: second.id }, data: { printClaimedAt: null, createdAt: new Date(Date.now() - 61 * 60_000) } });
+    expect(await nextKotToPrint(counter)).toBeNull(); // too old to matter
+
+    // Billed (served) seconds after it was sent: still prints. Cancelled: doesn't.
+    const three = await send(tea.id);
+    await db.kot.updateMany({ where: { shopId: f.shop.id, number: three.number }, data: { status: "SERVED" } });
+    const third = (await nextKotToPrint(counter))!;
+    expect(third.ticket.number).toBe(three.number);
+    await db.kot.update({ where: { id: third.id }, data: { status: "CANCELLED", printClaimedAt: null } });
+    expect(await nextKotToPrint(counter)).toBeNull();
+
+    // A shop without the module can't ask.
+    await db.shop.update({ where: { id: f.shop.id }, data: { moduleKitchen: false } });
+    await expect(nextKotToPrint(counter)).rejects.toMatchObject({ status: 403 });
   });
 
   it("table → waiter order → KOT → kitchen ready → served → billed at the counter closes the table", async () => {

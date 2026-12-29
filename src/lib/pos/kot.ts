@@ -41,11 +41,20 @@ export const kotPrintsItself = () => !!kitchenPrinter()?.auto;
 /** ESC/POS bytes for a ticket. Dots become dashes: thermal printers only know plain letters. */
 export const kotEscPos = (k: KotPrint) => receiptEscPos(kotLines(k).map((l) => ({ ...l, text: ascii(l.text.replace(/·/g, "-")) })));
 
-export async function printKot(k: KotPrint) {
+/** Window event: a ticket was just sent from this PC, so print it without waiting for the next check. */
+export const KOT_SENT = "dx-kot-sent";
+
+/** Print on this PC's kitchen printer; throws when it can't. */
+export async function printTicket(k: KotPrint) {
   const to = kitchenPrinter();
-  if (!to) return printReceiptInBrowser(kotLines(k), 58, null, 28);
+  if (!to) throw new Error("Choose the kitchen printer in Printer & settings.");
+  await printBytes(to.address, toBase64(kotEscPos(k)));
+}
+
+export async function printKot(k: KotPrint) {
+  if (!kitchenPrinter()) return printReceiptInBrowser(kotLines(k), 58, null, 28);
   try {
-    await printBytes(to.address, toBase64(kotEscPos(k)));
+    await printTicket(k);
   } catch (e) {
     toast.error(`KOT ${k.number} didn't print: ${errorMessage(e)}`, { duration: 20000, action: { label: "Try again", onClick: () => void printKot(k) } });
   }

@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { logEvent } from "@/lib/pos/events";
-import { kotPrintsItself, printKot, type KotPrint } from "@/lib/pos/kot";
+import { KOT_SENT, kotPrintsItself, printKot, type KotPrint } from "@/lib/pos/kot";
 import { newClientId } from "@/lib/pos/store";
 import { cn } from "@/lib/utils";
 import type { HoldView } from "@/server/services/holds";
@@ -105,7 +105,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
       }
       if (kitchen) {
         const r = await api<{ kot: KotPrint }>(`/shop/tables/orders/${o.id}/kot`, { method: "POST", body: { tableId: o.tables.some((t) => t.id === serveAt) ? serveAt : null } });
-        if (kotPrintsItself()) void printKot(r.kot);
+        window.dispatchEvent(new Event(KOT_SENT)); // this PC prints it, if it has the kitchen printer
         toast.success(`KOT ${r.kot.number} sent to the kitchen`, kotPrintsItself() ? undefined : { action: { label: "Print", onClick: () => printKot(r.kot) } });
       } else toast.success("Added to the order");
       await refresh();
@@ -162,7 +162,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
 
   const readyKots = o.kots.filter((k) => k.status === "READY");
   const serveName = o.tables.length > 1 ? o.tables.find((t) => t.id === serveAt)?.name : null;
-  const sendLabel = kitchen ? `Send to kitchen${serveName ? ` for ${serveName}` : ""}` : "Add to order";
+  const sendLabel = kitchen ? `Send to KOT${serveName ? ` for ${serveName}` : ""}` : "Add to order";
 
   const menu = (
     <Card className="gap-3 p-3">
@@ -256,7 +256,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
             ) : i.kot ? (
               <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", KOT_TONE[i.kot.status])}>
                 {kitchen ? `KOT ${i.kot.number} · ` : ""}
-                {KOT_LABEL[i.kot.status]}
+                {i.kot.status === "NEW" && i.kot.printed ? "Printed" : KOT_LABEL[i.kot.status]}
               </span>
             ) : (
               <span className="text-xs font-semibold text-primary">Not sent</span>

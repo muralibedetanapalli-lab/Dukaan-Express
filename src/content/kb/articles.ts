@@ -369,7 +369,7 @@ Each outlet has its own tables.
 
 1. Tap a free table, choose the number of guests (and, at the counter, the waiter), then **Open and take order**.
 2. Tap items on the menu. Tap a new item on the order to add a note for the kitchen, like *less spicy*.
-3. Tap **Send to kitchen**. The items go to the kitchen screen as a numbered **KOT** (kitchen order ticket). Tap **Print** on the message to print it.
+3. Tap **Send to KOT**. The items go to the kitchen screen as a numbered **KOT** (kitchen order ticket), and print in the kitchen if you set up a kitchen printer (below). The item then shows **Printed**.
 4. Add more items at any time and send them again: each send is a new KOT.
 
 For a parcel, tap **Takeaway** on the Tables screen.
@@ -414,8 +414,20 @@ Without the Kitchen KOT module, the button is **Add to order** and there's no ki
 
 - Tap **Start cooking**, then **Ready**. The waiter's table turns amber.
 - The waiter taps **Served** on the table's order.
-- A new ticket **beeps**. Turn on **Auto-print** to print every new ticket on the kitchen printer.
+- A new ticket **beeps**. **Auto-print** prints new tickets from this screen. Leave it off if the shop PC already prints them.
 - An item cancelled after it was sent stays on the ticket, struck out.
+
+## Print tickets in the kitchen by themselves
+
+You need the **Dukaan Partner** app on a Windows PC in the shop, and a network (LAN) receipt printer in the kitchen on the same network as that PC.
+
+1. On the PC, open **Billing → Printer & settings → Kitchen printer**.
+2. Open **Printer not in the list?**, type the printer's IP address and choose **Use it**. Print a test ticket.
+3. Keep **Print every new ticket by itself** on.
+
+Every ticket sent from any phone or PC of the outlet now prints in the kitchen within a few seconds. Keep the PC on, signed in and with the app open. If the printer is off or out of reach, the PC shows a message and the ticket prints once it's back (tickets older than an hour don't).
+
+Items cancelled after a ticket printed don't print again: tell the kitchen.
 
 ## Bill a table
 

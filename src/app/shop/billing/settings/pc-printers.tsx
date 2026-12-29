@@ -108,14 +108,14 @@ export function PcPrinters({
           found={found}
           value={k?.address ?? null}
           name={k?.name ?? null}
-          onPick={(d) => onChange({ ...p, kitchen: d ? { address: d.address, name: d.name, auto: k?.auto ?? false } : null })}
+          onPick={(d) => onChange({ ...p, kitchen: d ? { address: d.address, name: d.name, auto: k?.auto ?? true } : null })}
           onLook={look}
         />
         {k && (
           <>
             <Toggle
-              label="Print tickets as soon as they're sent from this PC"
-              hint="If the kitchen screen has Auto-print on, leave this off, or tickets print twice."
+              label="Print every new ticket by itself"
+              hint="Also the ones waiters send from their phones. Keep this app open. Turn Auto-print off on any other kitchen screen, or tickets print twice."
               checked={k.auto}
               onChange={(auto) => onChange({ ...p, kitchen: { ...k, auto } })}
             />

@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { NotificationBell } from "@/components/shared/notification-bell";
 import { LinkIcon } from "@/components/shared/slow-page";
+import { KitchenPrintStation } from "@/components/shop/kitchen-print-station";
 import { api, errorMessage } from "@/lib/api-client";
 import { noteSlowOpen, reportSlow } from "@/lib/slow-log";
 import { cn } from "@/lib/utils";
@@ -405,6 +406,7 @@ export function ShopChrome({
           </div>
         )}
       </header>
+      {plan.kitchen && <KitchenPrintStation />}
       <main className={cn("mx-auto max-w-6xl px-4 pt-4 md:max-w-none md:px-6 md:pb-10", nav.length ? "pb-24" : "pb-6")}>{children}</main>
       </div>
       {nav.length > 0 && (

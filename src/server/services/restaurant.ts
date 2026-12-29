@@ -119,7 +119,7 @@ export async function setTableRules(user: SessionUser, input: z.infer<typeof zTa
 
 const orderInclude = {
   items: { orderBy: { createdAt: "asc" } },
-  kots: { orderBy: { number: "asc" }, select: { id: true, number: true, status: true, createdAt: true, readyAt: true } },
+  kots: { orderBy: { number: "asc" }, select: { id: true, number: true, status: true, createdAt: true, readyAt: true, printedAt: true } },
   seatings: { where: { endedAt: null }, orderBy: [{ main: "desc" }, { startedAt: "asc" }, { tableName: "asc" }], select: { tableId: true, tableName: true, seats: true } },
   holds: { where: { status: { in: ["HELD", "OPEN"] } }, select: { id: true, number: true, name: true } },
 } satisfies Prisma.TableOrderInclude;
@@ -157,7 +157,7 @@ function shapeOrder(o: OrderRow) {
         note: i.note,
         cancelled: i.cancelled,
         addedByName: i.addedByName,
-        kot: k ? { number: k.number, status: k.status } : null,
+        kot: k ? { number: k.number, status: k.status, printed: !!k.printedAt } : null,
       };
     }),
     kots: o.kots.map((k) => ({ id: k.id, number: k.number, status: k.status, createdAt: k.createdAt.toISOString(), readyAt: k.readyAt?.toISOString() ?? null })),
@@ -580,6 +580,61 @@ const kotTicket = (
   items: items.map((i) => ({ name: i.variant ? `${i.name} (${i.variant})` : i.name, quantity: i.quantity, note: i.note, cancelled: !!i.cancelled })),
 });
 export type KotTicket = ReturnType<typeof kotTicket>;
+
+/** Longer than any print attempt takes, so two PCs never print the same ticket at once. */
+const PRINT_CLAIM_MS = 60_000;
+
+/** The PC with the kitchen printer is often a counter or waiter login. */
+async function printScope(user: SessionUser) {
+  if (!canKitchen(user)) requireWaiter(user);
+  const s = await billingScope(user);
+  requireModule(s.shop, "kitchen");
+  return s;
+}
+
+/**
+ * Take this outlet's oldest ticket that hasn't printed yet, for the PC asking. Tickets too old to still matter are left
+ * out, so a PC switched on late doesn't print the whole day: an hour, or 10 minutes once ready or served (a takeaway can
+ * be billed, and so served, seconds after it's sent).
+ */
+export async function nextKotToPrint(user: SessionUser) {
+  const { shop, branch } = await printScope(user);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const now = Date.now();
+    const free = { OR: [{ printClaimedAt: null }, { printClaimedAt: { lt: new Date(now - PRINT_CLAIM_MS) } }] };
+    const k = await db.kot.findFirst({
+      where: {
+        shopId: shop.id,
+        branchId: branch.id,
+        printedAt: null,
+        AND: [
+          free,
+          {
+            OR: [
+              { status: { in: ["NEW", "PREPARING"] }, createdAt: { gte: new Date(now - 60 * 60_000) } },
+              { status: { in: ["READY", "SERVED"] }, createdAt: { gte: new Date(now - 10 * 60_000) } },
+            ],
+          },
+        ],
+      },
+      include: { items: { orderBy: { createdAt: "asc" } }, order: { select: { waiterName: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!k) return null;
+    const mine = await db.kot.updateMany({ where: { id: k.id, printedAt: null, ...free }, data: { printClaimedAt: new Date(now) } });
+    if (mine.count) return { id: k.id, ticket: kotTicket(shop.name, branch.name, k, k.order.waiterName, k.items) };
+  }
+  return null;
+}
+
+/** It printed, or it didn't and can be tried again. */
+export async function finishKotPrint(user: SessionUser, kotId: string, printed: boolean) {
+  const { shop, branch } = await printScope(user);
+  await db.kot.updateMany({
+    where: { id: kotId, shopId: shop.id, branchId: branch.id, printedAt: null },
+    data: printed ? { printedAt: new Date() } : { printClaimedAt: null },
+  });
+}
 
 /** The kitchen screen: today's open tickets at this outlet, oldest first, plus the ones served in the last 30 minutes. */
 export async function kitchenBoard(user: SessionUser) {

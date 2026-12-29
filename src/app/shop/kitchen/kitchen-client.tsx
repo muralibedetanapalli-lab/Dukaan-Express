@@ -8,7 +8,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/shared/misc";
 import { api, errorMessage } from "@/lib/api-client";
 import { logEvent } from "@/lib/pos/events";
-import { printKot } from "@/lib/pos/kot";
+import { kotPrintsItself, printKot } from "@/lib/pos/kot";
 import { cn } from "@/lib/utils";
 import type { KitchenBoard } from "@/server/services/restaurant";
 
@@ -60,7 +60,7 @@ export function KitchenClient({ initial }: { initial: KitchenBoard }) {
       b.kots.forEach((k) => seen.current.add(k.id));
       if (fresh.length) {
         if (sound) beep();
-        if (autoPrint) fresh.forEach((k) => printKot(k.ticket));
+        if (autoPrint && !kotPrintsItself()) fresh.forEach((k) => printKot(k.ticket));
         toast.message(fresh.length === 1 ? `New KOT ${fresh[0].number} · ${fresh[0].tableName}` : `${fresh.length} new KOTs`);
       }
       setBoard(b);
