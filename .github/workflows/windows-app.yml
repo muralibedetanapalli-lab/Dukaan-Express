@@ -1,0 +1,49 @@
+name: Windows app
+
+# Builds the Dukaan Partner installer and puts it on a release (windows-v<version>), where /download/windows points.
+# A version is published once: raise the version in desktop/package.json and src/lib/windows-app.ts for a new installer.
+on:
+  push:
+    branches: [main]
+    paths: ["desktop/**", ".github/workflows/windows-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: windows-app
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: version
+        run: |
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "windows-v$v" > /dev/null 2>&1; then
+            echo "::notice::Version $v is already published."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - run: npm ci
+      - run: npm test
+      - if: steps.version.outputs.publish == 'true'
+        run: npm run build
+      - if: steps.version.outputs.publish == 'true'
+        run: |
+          v=${{ steps.version.outputs.version }}
+          gh release create "windows-v$v" "dist/Dukaan-Partner-Setup-$v.exe" --target "$GITHUB_SHA" \
+            --title "Dukaan Partner for Windows $v" --notes "Installer for Windows 10 and 11 (64-bit)."

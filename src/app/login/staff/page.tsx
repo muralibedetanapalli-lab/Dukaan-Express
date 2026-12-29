@@ -1,5 +1,8 @@
 import Link from "next/link";
 import { Suspense } from "react";
+import { Monitor } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { WINDOWS_APP_LINK } from "@/lib/windows-app";
 import { AuthShell } from "@/components/shared/auth-shell";
 import { skipIfSignedIn } from "@/server/auth/session";
 import { StaffLoginForm } from "./staff-form";
@@ -23,6 +26,17 @@ export default async function StaffLoginPage() {
         {/* Rider signup belongs to the Rider app (and the website), not the Partner app. */}
         <StaffLoginForm showRiderSignup={app !== "shop"} showPartnerSignup={app !== "rider"} showReferrals={referrals} />
       </Suspense>
+      {!app && (
+        <div className="mt-6 border-t pt-6 text-center">
+          <Button asChild variant="outline" size="lg" className="w-full">
+            {/* A plain link: a file, not a page to load ahead. */}
+            <a href={WINDOWS_APP_LINK}>
+              <Monitor className="size-4" /> Download for Windows
+            </a>
+          </Button>
+          <p className="mt-2 text-xs text-muted-foreground">For the billing PC: prints bills and kitchen tickets by itself. Windows 10 or 11.</p>
+        </div>
+      )}
       {app !== "shop" && app !== "rider" && (
         <p className="mt-8 text-center text-xs text-muted-foreground">
           Shopping?{" "}

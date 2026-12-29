@@ -333,7 +333,7 @@ Bills now print by themselves after **Complete bill**. To print only when you ta
 
 ## On a Windows PC
 
-The **Dukaan Partner app for Windows** prints straight to the printer, with no print window. Ask the Dukaan Express team for the installer. It uses the same login as your phone.
+The **Dukaan Partner app for Windows** prints straight to the printer, with no print window. On the PC, open **partner.thedukaanexpress.com** and click **Download for Windows** under the login, then open the downloaded file. It uses the same login as your phone. Windows may say the publisher is unknown: check you downloaded it from our site before you continue.
 
 1. **USB printer:** install its Windows driver. **Bluetooth printer:** pair it in Windows **Settings → Bluetooth**.
 2. Open **Billing → Printer & settings** and choose the **Bill printer**. For a **network (LAN)** printer, open **Printer not in the list?** and type its IP address.

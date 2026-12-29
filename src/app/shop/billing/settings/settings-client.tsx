@@ -14,6 +14,7 @@ import { api, errorMessage } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { canPrintDirect, desktopApp, inPartnerApp, loadPrinter, NO_PRINTER, pairedPrinters, printBytes, savePrinter, type PrinterDevice, type PrinterSettings } from "@/lib/pos/printer";
 import { logoEscPos, printReceiptInBrowser, receiptEscPos, toBase64 } from "@/lib/pos/receipt";
+import { WINDOWS_APP_LINK } from "@/lib/windows-app";
 import { PcPrinters } from "./pc-printers";
 import { upiPayLink, UPI_ID_RE } from "@/lib/pos/upi";
 import { ImageUploader } from "@/components/shared/image-uploader";
@@ -167,7 +168,11 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
             </p>
           ) : (
             <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
-              On this device bills print through the normal print screen. To print straight to a bill printer, use the <b>Dukaan Partner</b> app for Android or Windows.
+              On this device bills print through the normal print screen. To print straight to a bill printer, use the <b>Dukaan Partner</b> app for Android or{" "}
+              <a href={WINDOWS_APP_LINK} className="font-semibold text-primary underline">
+                Windows (download)
+              </a>
+              .
             </p>
           )
         )}

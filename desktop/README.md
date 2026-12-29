@@ -16,4 +16,6 @@ DUKAAN_URL=http://127.0.0.1:3000 npm start   # against a local site
 npm run build                                # dist/Dukaan-Partner-Setup-<version>.exe
 ```
 
+To publish: raise `version` here and in `src/lib/windows-app.ts`, and push. The "Windows app" workflow builds the installer and puts it on a GitHub release; the site's `/download/windows` leads there.
+
 The installer isn't code-signed, so Windows shows an "unknown publisher" warning. To sign it, set `CSC_LINK` and `CSC_KEY_PASSWORD` for the build.
