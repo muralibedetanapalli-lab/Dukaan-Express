@@ -239,4 +239,46 @@ describe("restaurant modules", () => {
     expect((await db.kot.findFirstOrThrow({ where: { orderId: id } })).status).toBe("CANCELLED");
     expect((await tableFloor(owner)).tables[1].order).toBeNull();
   });
+
+  it("a table with nothing ordered is vacant again after going back or closing it; one with an order isn't", async () => {
+    const { owner, dosa } = await restaurant();
+    await addTables(owner, { prefix: "T", from: 1, count: 1, area: "", seats: 4 });
+    const [waiter, other] = [await login(owner, "WAITER"), await login(owner, "WAITER")];
+    const table = async () => (await tableFloor(owner)).tables[0];
+    const t1 = (await table()).id;
+    const open = async (by: SessionUser, waiterId?: string) => (await openOrder(by, { tableId: t1, guests: 2, waiterId })).id;
+    const item = { items: [{ source: "menu" as const, refId: dosa.id, quantity: 1 }] };
+
+    // Back: whoever opened it frees it; someone only looking doesn't.
+    const a = await open(waiter);
+    expect((await table()).free).toBe(2);
+    expect(await updateOrder(other, a, { action: "leave" })).toMatchObject({ closed: false });
+    expect(await updateOrder(owner, a, { action: "leave" })).toMatchObject({ closed: false });
+    expect(await updateOrder(waiter, a, { action: "leave" })).toMatchObject({ closed: true });
+    expect(await table()).toMatchObject({ order: null, free: 4 });
+    await expect(addOrderItems(waiter, a, item)).rejects.toMatchObject({ status: 409 });
+    expect(await updateOrder(waiter, a, { action: "leave" })).toMatchObject({ closed: false });
+
+    // Handed to a waiter: going back keeps it, closing frees it.
+    const b = await open(owner, waiter.id);
+    expect(await updateOrder(owner, b, { action: "leave" })).toMatchObject({ closed: false });
+    await updateOrder(waiter, b, { action: "close" });
+    expect((await table()).order).toBeNull();
+
+    // With an order: neither does.
+    const c = await open(waiter);
+    await addOrderItems(waiter, c, item);
+    expect(await updateOrder(waiter, c, { action: "leave" })).toMatchObject({ closed: false });
+    await expect(updateOrder(waiter, c, { action: "close" })).rejects.toMatchObject({ status: 409 });
+    expect((await table()).order?.id).toBe(c);
+    await updateOrder(owner, c, { action: "cancel" });
+
+    // Items and closing at the same moment: only one of them happens.
+    for (let i = 0; i < 5; i++) {
+      const d = await open(waiter);
+      const [added, closed] = await Promise.allSettled([addOrderItems(waiter, d, item), updateOrder(waiter, d, { action: "close" })]);
+      expect([added.status, closed.status].sort()).toEqual(["fulfilled", "rejected"]);
+      if (added.status === "fulfilled") await updateOrder(owner, d, { action: "cancel" });
+    }
+  });
 });

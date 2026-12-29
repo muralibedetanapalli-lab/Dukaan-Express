@@ -16,6 +16,7 @@ import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import type { TableFloor } from "@/server/services/restaurant";
+import { TABLES_CHANGED } from "@/lib/pos/events";
 
 type Table = TableFloor["tables"][number];
 type Summary = NonNullable<Table["order"]>;
@@ -49,7 +50,14 @@ export function TablesClient({ initial }: { initial: TableFloor }) {
   }, []);
   useEffect(() => {
     const t = setInterval(() => document.visibilityState === "visible" && void refresh(), 8000);
-    return () => clearInterval(t);
+    const now = () => void refresh();
+    const first = setTimeout(now, 0); // after going back, the page starts with what it showed before
+    window.addEventListener(TABLES_CHANGED, now);
+    return () => {
+      clearInterval(t);
+      clearTimeout(first);
+      window.removeEventListener(TABLES_CHANGED, now);
+    };
   }, [refresh]);
 
   const areas = useMemo(() => {
@@ -60,7 +68,9 @@ export function TablesClient({ initial }: { initial: TableFloor }) {
     }
     return [...m.entries()];
   }, [floor, mine]);
-  const busy = floor.tables.filter((t) => t.order).length;
+  const vacant = floor.tables.filter((t) => !t.order).length;
+  const seats = floor.tables.reduce((s, t) => s + t.seats, 0);
+  const freeSeats = floor.tables.reduce((s, t) => s + t.free, 0);
   const ready = new Set(floor.tables.flatMap((t) => t.parties.filter((p) => p.ready).map((p) => p.id))).size + floor.takeaway.filter((o) => o.ready).length;
 
   const openParty = (p: Summary) => (p.paid ? setLeaving(p) : router.push(`/shop/tables/${p.id}`));
@@ -70,10 +80,8 @@ export function TablesClient({ initial }: { initial: TableFloor }) {
       <div className="flex flex-wrap items-center gap-2">
         <div className="mr-auto">
           <h1 className="text-xl font-bold">Tables</h1>
-          <p className="text-sm text-muted-foreground">
-            {floor.tables.length ? `${busy} of ${floor.tables.length} occupied` : "Set up your tables to start"}
-            {ready > 0 && <span className="ml-2 font-semibold text-amber-700">· {ready} with food ready</span>}
-          </p>
+          {!floor.tables.length && <p className="text-sm text-muted-foreground">Set up your tables to start</p>}
+          {ready > 0 && <p className="text-sm font-semibold text-amber-700">{ready} with food ready</p>}
         </div>
         {floor.modules.waiters && !floor.me.counter && (
           <Button variant={mine ? "default" : "outline"} size="sm" onClick={() => setMine(!mine)}>
@@ -89,6 +97,14 @@ export function TablesClient({ initial }: { initial: TableFloor }) {
           </Button>
         )}
       </div>
+
+      {floor.tables.length > 0 && (
+        <div className="grid grid-cols-3 gap-2 sm:max-w-xl" role="status" aria-label="Tables and seats available">
+          <Count label="Tables available" n={vacant} of={floor.tables.length} tone={vacant ? "text-primary" : "text-destructive"} />
+          <Count label="Seats available" n={freeSeats} of={seats} tone={freeSeats ? "text-primary" : "text-destructive"} />
+          <Count label="Tables occupied" n={floor.tables.length - vacant} of={floor.tables.length} />
+        </div>
+      )}
 
       {floor.tables.length === 0 ? (
         <EmptyState
@@ -124,6 +140,17 @@ export function TablesClient({ initial }: { initial: TableFloor }) {
       {opening && <OpenDialog floor={floor} table={opening === "takeaway" ? null : opening} onClose={() => setOpening(null)} onOpened={(id) => router.push(`/shop/tables/${id}`)} />}
       {leaving && <LeftDialog p={leaving} onClose={() => setLeaving(null)} onDone={refresh} />}
       {setup && <SetupDialog floor={floor} onClose={() => setSetup(false)} onChanged={refresh} />}
+    </div>
+  );
+}
+
+function Count({ label, n, of, tone }: { label: string; n: number; of: number; tone?: string }) {
+  return (
+    <div className="rounded-xl border bg-card px-3 py-2">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p>
+        <span className={cn("text-2xl font-bold", tone)}>{n}</span> <span className="text-sm text-muted-foreground">of {of}</span>
+      </p>
     </div>
   );
 }
@@ -176,12 +203,12 @@ function TableCard({ t, now, onParty, onSeat }: { t: Table; now: number; onParty
     <button
       type="button"
       onClick={onSeat}
-      aria-label={`${t.name}, free, ${t.seats} seats`}
+      aria-label={`${t.name}, vacant, ${t.seats} seats`}
       className="flex min-h-28 flex-col items-start justify-between rounded-xl border-2 border-dashed bg-card p-3 text-left transition hover:border-primary hover:bg-primary/5"
     >
       <span className="text-lg font-bold">{t.name}</span>
       <span className="text-xs text-muted-foreground">
-        Free · {t.seats} seats
+        Vacant · {seatsText(t.seats)}
       </span>
     </button>
   );

@@ -247,6 +247,9 @@ const requireOpen = (o: { status: string }) => {
   if (o.status !== "OPEN") throw conflict(o.status === "BILLED" ? "This order is already billed" : "This order was cancelled");
 };
 
+const lockOrder = async (tx: Prisma.TransactionClient, id: string) =>
+  (await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text AS "status" FROM "TableOrder" WHERE "id" = ${id} FOR UPDATE`)[0];
+
 export async function getOrder(user: SessionUser, id: string) {
   const { shop, branch, order } = await ownOrder(user, id);
   const [catalog, waiters] = await Promise.all([billingCatalog(shop, branch.id), waiterChoices(shop.id, branch.id)]);
@@ -354,7 +357,11 @@ export async function addOrderItems(user: SessionUser, orderId: string, input: z
       addedByName: user.name ?? null,
     };
   });
-  await db.tableOrderItem.createMany({ data: rows });
+  await db.$transaction(async (tx) => {
+    // The table may be closing right now because nothing was ordered: one of the two wins, and items never land on a closed order.
+    requireOpen(await lockOrder(tx, orderId));
+    await tx.tableOrderItem.createMany({ data: rows });
+  });
   return { ok: true };
 }
 
@@ -411,8 +418,11 @@ export async function changeOrderItem(user: SessionUser, orderId: string, itemId
 }
 
 export const zOrderUpdate = z.object({
-  /** move: to another table (all of the party). join / unjoin: add or give back a table. left: billed guests got up. */
-  action: z.enum(["move", "join", "unjoin", "waiter", "guests", "left", "cancel"]),
+  /**
+   * move: to another table (all of the party). join / unjoin: add or give back a table. left: billed guests got up.
+   * close: nothing was ordered, so free the table. leave: the same when someone just goes back from the order screen.
+   */
+  action: z.enum(["move", "join", "unjoin", "waiter", "guests", "left", "close", "leave", "cancel"]),
   tableId: z.string().max(40).nullable().optional(),
   tableIds: z.array(z.string().max(40)).min(1).max(20).optional(),
   extra: z.boolean().optional(),
@@ -429,7 +439,18 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
     await audit(actorOf(user), "table_order.left", "TableOrder", orderId, { after: { table: order.tableName } });
     return { ok: true };
   }
+  if (input.action === "leave") {
+    // Only whoever opened it, and only if it's still theirs: looking into a table a waiter just opened, or one handed to a
+    // waiter or put on hold, must not free it.
+    const theirs = order.openedById === user.id && (!order.waiterId || order.waiterId === user.id);
+    if (order.status !== "OPEN" || !theirs || order.holds.length || order.items.length) return { ok: true, closed: false };
+    return { ok: true, closed: await closeEmpty(user, order) };
+  }
   requireOpen(order);
+  if (input.action === "close") {
+    if (!(await closeEmpty(user, order))) throw conflict("This table has an order. Bill it, or cancel the order first.");
+    return { ok: true, closed: true };
+  }
   const extra = extraSeats(user, input.extra);
   /**
    * Change where a party sits. Tables are locked first (always before the order, so two changes can't block each
@@ -439,8 +460,7 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
     db.$transaction(async (tx) => {
       const mine = order.seatings.map((s) => s.tableId).filter((x): x is string => !!x);
       const tables = await lockTables(tx, { shopId: shop.id, branchId: order.branchId }, [...mine, ...more]);
-      const [now] = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text AS "status" FROM "TableOrder" WHERE "id" = ${orderId} FOR UPDATE`;
-      requireOpen(now);
+      requireOpen(await lockOrder(tx, orderId));
       const seats = await tx.tableSeating.findMany({ where: { orderId, endedAt: null }, select: { tableId: true } });
       if (seats.length !== order.seatings.length || seats.some((s) => s.tableId && !mine.includes(s.tableId))) throw conflict("This party was just moved on another device. Refresh and try again.");
       await change(tx, tables);
@@ -490,9 +510,7 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
   await db.$transaction(async (tx) => {
     const r = await tx.tableOrder.updateMany({ where: { id: orderId, status: "OPEN" }, data: { status: "CANCELLED", closedAt: new Date(), cancelReason: input.reason || null } });
     if (r.count !== 1) throw conflict("This order was just billed or cancelled on another device");
-    await tx.kot.updateMany({ where: { orderId, status: { in: ["NEW", "PREPARING"] } }, data: { status: "CANCELLED" } });
-    await freeSeats(tx, orderId);
-    await tx.heldBill.updateMany({ where: { tableOrderId: orderId, status: { in: ["HELD", "OPEN"] } }, data: { status: "REMOVED", closedAt: new Date(), version: { increment: 1 } } });
+    await releaseOrder(tx, orderId);
     if (live.length) {
       await recordBillEvents(tx, user, [
         {
@@ -512,6 +530,25 @@ export async function updateOrder(user: SessionUser, orderId: string, input: z.i
   });
   if (live.length) await raiseAlerts(order.shopId, order.branchId);
   return { ok: true };
+}
+
+/** A cancelled order gives back its seats, its kitchen tickets and its hold. */
+async function releaseOrder(tx: Prisma.TransactionClient, orderId: string) {
+  await tx.kot.updateMany({ where: { orderId, status: { in: ["NEW", "PREPARING"] } }, data: { status: "CANCELLED" } });
+  await freeSeats(tx, orderId);
+  await tx.heldBill.updateMany({ where: { tableOrderId: orderId, status: { in: ["HELD", "OPEN"] } }, data: { status: "REMOVED", closedAt: new Date(), version: { increment: 1 } } });
+}
+
+/** Free a table with nothing on its order (waiters can too). False if something was ordered meanwhile. */
+async function closeEmpty(user: SessionUser, order: { id: string; tableName: string }) {
+  return db.$transaction(async (tx) => {
+    requireOpen(await lockOrder(tx, order.id));
+    if (await tx.tableOrderItem.count({ where: { orderId: order.id, cancelled: false } })) return false;
+    await tx.tableOrder.update({ where: { id: order.id }, data: { status: "CANCELLED", closedAt: new Date(), cancelReason: "Nothing ordered" } });
+    await releaseOrder(tx, order.id);
+    await audit(actorOf(user), "table_order.close_empty", "TableOrder", order.id, { before: { table: order.tableName } }, tx);
+    return true;
+  });
 }
 
 // ───────────────────────────── Kitchen (KOT) ─────────────────────────────

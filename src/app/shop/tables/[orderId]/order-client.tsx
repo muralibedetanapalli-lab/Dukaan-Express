@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ChefHat, Loader2, Minus, MoreVertical, Plus, Printer, ReceiptText, Search, Send, Trash2, X } from "lucide-react";
@@ -14,7 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, errorMessage } from "@/lib/api-client";
 import { formatINR } from "@/lib/money";
-import { logEvent } from "@/lib/pos/events";
+import { logEvent, TABLES_CHANGED } from "@/lib/pos/events";
 import { KOT_SENT, kotPrintsItself, printKot, type KotPrint } from "@/lib/pos/kot";
 import { newClientId } from "@/lib/pos/store";
 import { cn } from "@/lib/utils";
@@ -48,17 +48,21 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [noteFor, setNoteFor] = useState<Draft | null>(null);
   const [cancelling, setCancelling] = useState<{ id: string; name: string } | null>(null);
-  const [dialog, setDialog] = useState<"move" | "waiter" | "cancel" | "seats" | "hold" | null>(null);
+  const [dialog, setDialog] = useState<"move" | "waiter" | "cancel" | "seats" | "hold" | "leave" | null>(null);
   /** Joined tables: where the next kitchen ticket goes ("" = the whole party). */
   const [serveAt, setServeAt] = useState("");
   const [mobileTab, setMobileTab] = useState<"menu" | "order">("menu");
   const o = data.order;
   const kitchen = data.modules.kitchen;
 
+  const gone = useRef(false); // left this screen: no more messages about the order
+
   const refresh = useCallback(async () => {
     try {
       const d = await api<OrderScreen>(`/shop/tables/orders/${initial.order.id}`);
+      if (gone.current) return;
       if (d.order.status !== "OPEN") {
+        gone.current = true;
         toast.message(d.order.status === "BILLED" ? `${d.order.tableName} was billed` : `${d.order.tableName} was cancelled`);
         router.replace("/shop/tables");
         return;
@@ -80,6 +84,50 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
   }, [data.catalog, q, cat]);
 
   const live = o.items.filter((i) => !i.cancelled);
+
+  // Leaving any other way (the tablet's own back button, the menu): a table with nothing ordered becomes free again; the
+  // server decides. Done as this screen goes away, because Next removes it before the browser's back event gets here.
+  const empty = o.items.length === 0;
+  const isEmpty = useRef(empty);
+  useEffect(() => {
+    isEmpty.current = empty;
+  }, [empty]);
+  const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    clearTimeout(leaving.current); // development shows every screen twice
+    const id = initial.order.id;
+    return () => {
+      leaving.current = setTimeout(() => {
+        if (gone.current) return;
+        gone.current = true;
+        if (!isEmpty.current) return;
+        api(`/shop/tables/orders/${id}`, { method: "PATCH", body: { action: "leave" } }).then(
+          () => window.dispatchEvent(new Event(TABLES_CHANGED)),
+          () => {},
+        );
+      }, 0);
+    };
+  }, [initial.order.id]);
+
+  /** The back arrow (`leave`) and the Close table button (`close`). */
+  async function exit(action: "leave" | "close") {
+    if (action === "leave" && !empty) return router.push("/shop/tables");
+    setBusy("exit");
+    try {
+      const r = await api<{ closed: boolean }>(`/shop/tables/orders/${o.id}`, { method: "PATCH", body: { action }, timeoutMs: 6000 });
+      if (r.closed) toast.success(o.tableId ? `${o.tableName} is vacant` : "Order closed");
+    } catch (e) {
+      toast.error(errorMessage(e));
+      if (action === "close") {
+        setDialog(null);
+        setBusy(null);
+        return refresh();
+      }
+    }
+    gone.current = true;
+    router.replace("/shop/tables");
+  }
+
   const draftTotal = draft.reduce((s, d) => s + Math.round(d.item.price * d.quantity), 0);
   const unsentOnServer = live.filter((i) => !i.kot);
 
@@ -304,10 +352,8 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
   return (
     <div className="space-y-3 pb-4">
       <div className="flex items-center gap-2">
-        <Button asChild variant="ghost" size="icon" aria-label="Back to tables">
-          <Link href="/shop/tables">
-            <ArrowLeft className="size-5" />
-          </Link>
+        <Button variant="ghost" size="icon" aria-label="Back to tables" disabled={busy === "exit" || busy === "send"} onClick={() => (draft.length ? setDialog("leave") : void exit("leave"))}>
+          {busy === "exit" ? <Loader2 className="size-5 animate-spin" /> : <ArrowLeft className="size-5" />}
         </Button>
         <div className="mr-auto min-w-0">
           <h1 className="truncate text-xl font-bold">{o.tableName}</h1>
@@ -317,6 +363,11 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
               .join(" · ")}
           </p>
         </div>
+        {live.length === 0 && (
+          <Button variant="outline" size="sm" disabled={busy === "exit" || busy === "send"} onClick={() => (draft.length ? setDialog("leave") : void exit("close"))}>
+            <X className="size-4" /> {o.tableId ? "Close table" : "Close order"}
+          </Button>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" size="icon" aria-label="More for this order">
@@ -422,6 +473,26 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
       )}
       {cancelling && (
         <ReasonDialog title={`Cancel ${cancelling.name}?`} text="The kitchen already has it. The owner can see the reason." busy={busy === cancelling.id} onClose={() => setCancelling(null)} onDone={(reason) => changeItem(cancelling.id, 0, reason)} />
+      )}
+      {dialog === "leave" && (
+        <Dialog open onOpenChange={(x) => !x && busy !== "exit" && setDialog(null)}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle>{itemsText(draft.reduce((s, d) => s + d.quantity, 0))} not sent yet</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              {live.length === 0 ? `If you leave now they're removed${o.tableId ? ` and ${o.tableName} becomes vacant` : ""}.` : "If you leave now they're removed. What was already sent stays on the order."}
+            </p>
+            <DialogFooter>
+              <Button variant="outline" disabled={busy === "exit"} onClick={() => void exit(live.length === 0 ? "close" : "leave")}>
+                {busy === "exit" && <Loader2 className="size-4 animate-spin" />} {live.length === 0 && o.tableId ? "Close table" : "Leave"}
+              </Button>
+              <Button disabled={busy === "exit"} onClick={() => setDialog(null)}>
+                Keep ordering
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
       {dialog === "cancel" && (
         <CancelDialog sent={live.some((i) => i.kot)} busy={busy === "update"} onClose={() => setDialog(null)} onCancel={(reason) => update({ action: "cancel", reason }, `${o.tableName} order cancelled`)} />

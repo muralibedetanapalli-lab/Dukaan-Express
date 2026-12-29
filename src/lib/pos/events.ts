@@ -71,3 +71,6 @@ export async function flushEvents(shopId: string) {
   }
   if (done.size) store(shopId, (load()[shopId] ?? []).filter((e) => !done.has(e.clientRef)));
 }
+
+/** Window event: a table was freed after its screen was already left, so the floor should look again. */
+export const TABLES_CHANGED = "dx-tables-changed";

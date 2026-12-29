@@ -372,6 +372,8 @@ Each outlet has its own tables.
 3. Tap **Send to KOT**. The items go to the kitchen screen as a numbered **KOT** (kitchen order ticket), and print in the kitchen if you set up a kitchen printer (below). The item then shows **Printed**.
 4. Add more items at any time and send them again: each send is a new KOT.
 
+Opened a table but nothing was ordered? Go **back** or tap **Close table**, and it's vacant again. Going back leaves it open if someone else opened it, or it was given to a waiter or put on hold; **Close table** always frees it.
+
 For a parcel, tap **Takeaway** on the Tables screen.
 
 ## Share a table
@@ -404,7 +406,8 @@ Without the Kitchen KOT module, the button is **Add to order** and there's no ki
 
 ## On the Tables screen
 
-- **Free** tables have a dashed border. A **green** table has a running order with its total, time open, guests and waiter.
+- The top shows how many **tables** and **seats** are available. Seats left at a shared table count too.
+- **Vacant** tables have a dashed border. A **green** table has a running order with its total, time open, guests and waiter.
 - A table that **flashes amber** has food ready to serve.
 - Tap a running table to open its order. From **⋮** you can **move** it to a table with room, change the waiter (counter) or cancel it (counter, with a reason once food was sent).
 
