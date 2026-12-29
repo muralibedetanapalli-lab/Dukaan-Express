@@ -14,6 +14,8 @@ export default async function BillingSettingsPage() {
       settings={{
         billingStyle: shop.billingStyle,
         tokensEnabled: shop.tokensEnabled,
+        kitchen: shop.moduleKitchen,
+        kotOnBill: shop.kotOnBill,
         receiptFooter: shop.receiptFooter ?? "",
         nonGst: shop.nonGst,
         billUpiId: shop.billUpiId ?? "",

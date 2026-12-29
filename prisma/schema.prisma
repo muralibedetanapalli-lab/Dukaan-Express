@@ -298,6 +298,7 @@ model Shop {
   billingStyle        BillingStyle     @default(PRODUCTS) // PRODUCTS: kirana product list · MENU: restaurant-style menu
   billSeq             Int              @default(0) // last bill number issued
   tokensEnabled       Boolean          @default(true) // print a daily token number on each bill
+  kotOnBill           Boolean          @default(false) // counter bills go to the kitchen as a ticket (Kitchen KOT)
   receiptFooter       String?
   /// UPI ID shown as a QR at checkout so counter customers can pay the exact bill amount (e.g. shopname@okaxis).
   billUpiId           String?
@@ -2073,6 +2074,7 @@ model TableOrder {
   closedAt     DateTime?
   billId       String?          @unique // the counter bill it became
   cancelReason String?
+  counterBill  Boolean          @default(false) // made by a counter bill, only to carry its kitchen ticket
   items        TableOrderItem[]
   kots         Kot[]
   seatings     TableSeating[]

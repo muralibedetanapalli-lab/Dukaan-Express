@@ -9,6 +9,7 @@ import { raiseAlerts } from "./alerts";
 import { recordBillEvents, type BillEventInput } from "./bill-events";
 import { holdCode } from "@/lib/pos/hold";
 import { billingCatalog, istDate } from "./billing";
+import { nextKotNumber } from "./kot-number";
 import { billingScope } from "./branches";
 import { hasModule, requireModule } from "./plan";
 import { freeSeats, joinTables, lockTables, resizeParty, seatParty, unjoinTable } from "./seating";
@@ -534,14 +535,13 @@ export async function sendKot(user: SessionUser, orderId: string, input: z.infer
   for (let attempt = 0; ; attempt++) {
     try {
       const kot = await db.$transaction(async (tx) => {
-        const last = await tx.kot.aggregate({ where: { shopId: shop.id, branchKey, businessDate: today }, _max: { number: true } });
         const k = await tx.kot.create({
           data: {
             shopId: shop.id,
             branchId: branch.id,
             branchKey,
             businessDate: today,
-            number: (last._max.number ?? 0) + 1,
+            number: await nextKotNumber(tx, shop.id, branchKey, today),
             orderId,
             tableName: order.tableName,
             serveAt: order.seatings.length > 1 ? serveAt : null,
@@ -646,7 +646,12 @@ export async function kitchenBoard(user: SessionUser) {
     where: {
       shopId: shop.id,
       branchId: branch.id,
-      OR: [{ status: { in: ["NEW", "PREPARING", "READY"] } }, { status: "SERVED", servedAt: { gte: since } }],
+      OR: [
+        { status: { in: ["NEW", "PREPARING", "READY"] }, order: { counterBill: false } },
+        // Nothing closes a counter bill's ticket when the kitchen only uses paper, so it leaves the screen by itself.
+        { status: { in: ["NEW", "PREPARING", "READY"] }, createdAt: { gte: new Date(Date.now() - 3 * 60 * 60_000) } },
+        { status: "SERVED", servedAt: { gte: since } },
+      ],
     },
     include: { items: { orderBy: { createdAt: "asc" } }, order: { select: { waiterName: true } } },
     orderBy: [{ createdAt: "asc" }],
@@ -726,7 +731,7 @@ export async function waiterSummary(user: SessionUser, date = istDate()) {
   const end = new Date(start.getTime() + 86_400_000);
   const [orders, waiters] = await Promise.all([
     db.tableOrder.findMany({
-      where: { shopId: shop.id, branchId: branch.id, openedAt: { gte: start, lt: end } },
+      where: { shopId: shop.id, branchId: branch.id, openedAt: { gte: start, lt: end }, counterBill: false },
       select: { waiterId: true, waiterName: true, status: true, billId: true, guests: true },
     }),
     db.shopStaff.findMany({ where: { shopId: shop.id, branchId: branch.id, canWait: true, user: { deletedAt: null } }, select: { userId: true, user: { select: { name: true, status: true } } } }),

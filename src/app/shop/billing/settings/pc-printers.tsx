@@ -100,9 +100,9 @@ export function PcPrinters({
 
       <Card className="gap-3 p-4">
         <p className="flex items-center gap-2 font-semibold">
-          <ChefHat className="size-4 text-primary" /> Kitchen printer (this PC)
+          <ChefHat className="size-4 text-primary" /> Kitchen printer
         </p>
-        <p className="text-sm text-muted-foreground">Kitchen tickets (KOT) print here. It can be the same printer as the bills. Leave it empty if you don&apos;t print tickets.</p>
+        <p className="text-sm text-muted-foreground">The printer in your kitchen. This PC sends the kitchen tickets (KOT) to it, so set it up only here, not on the waiters&apos; phones or tablets.</p>
         <PickPrinter
           id="kitchen"
           found={found}
@@ -115,7 +115,7 @@ export function PcPrinters({
           <>
             <Toggle
               label="Print every new ticket by itself"
-              hint="Also the ones waiters send from their phones. Keep this app open. Turn Auto-print off on any other kitchen screen, or tickets print twice."
+              hint="Turn this on so tickets from waiters&apos; phones and tablets print too. Keep this app open. Turn Auto-print off on any other kitchen screen, or tickets print twice."
               checked={k.auto}
               onChange={(auto) => onChange({ ...p, kitchen: { ...k, auto } })}
             />

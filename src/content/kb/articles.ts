@@ -427,6 +427,8 @@ You need the **Dukaan Partner** app on a Windows PC in the shop, and a network (
 
 Every ticket sent from any phone or PC of the outlet now prints in the kitchen within a few seconds. Keep the PC on, signed in and with the app open. If the printer is off or out of reach, the PC shows a message and the ticket prints once it's back (tickets older than an hour don't).
 
+**Takeaway at the counter:** turn on **Send counter bills to the kitchen (KOT)** in **Billing → Printer & settings** and press **Save**. When you save a new bill, its items go to the kitchen as **Takeaway #7** (the bill's token number). A bill made without internet goes once it's back.
+
 Items cancelled after a ticket printed don't print again: tell the kitchen.
 
 ## Bill a table

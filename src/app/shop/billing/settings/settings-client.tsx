@@ -22,6 +22,9 @@ type S = {
   billingStyle: "PRODUCTS" | "MENU";
   productsLocked?: boolean;
   tokensEnabled: boolean;
+  /** Kitchen KOT module. */
+  kitchen: boolean;
+  kotOnBill: boolean;
   receiptFooter: string;
   nonGst: boolean;
   billUpiId: string;
@@ -95,6 +98,7 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
         body: {
           billingStyle: s.billingStyle,
           tokensEnabled: s.tokensEnabled,
+          ...(s.kitchen ? { kotOnBill: s.kotOnBill } : {}),
           receiptFooter: s.receiptFooter.trim() || null,
           nonGst: s.nonGst,
           billUpiId: upi || null,
@@ -233,6 +237,15 @@ export function BillingSettingsClient({ owner, settings }: { owner: boolean; set
           <span>Print a token number on each bill (resets daily)</span>
           <Switch checked={s.tokensEnabled} disabled={!owner} onCheckedChange={(v) => setS({ ...s, tokensEnabled: v })} />
         </label>
+        {s.kitchen && (
+          <label className="flex items-center justify-between gap-3 text-sm">
+            <span>
+              Send counter bills to the kitchen (KOT)
+              <span className="block text-xs text-muted-foreground">For takeaway: when you save a new bill, its items go to the kitchen too. Bills for tables don&apos;t send again.</span>
+            </span>
+            <Switch checked={s.kotOnBill} disabled={!owner} onCheckedChange={(v) => setS({ ...s, kotOnBill: v })} />
+          </label>
+        )}
         <label className="flex items-center justify-between gap-3 text-sm">
           <span>
             Bills without GST (Bill of Supply)

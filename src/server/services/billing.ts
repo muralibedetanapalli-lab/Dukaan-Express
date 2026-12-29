@@ -17,6 +17,7 @@ import { billingScope } from "./branches";
 import { khataCollected, khataCustomers, postBillToKhata, resolveBillCustomer, reverseBillOnKhata } from "./khata";
 import { zBillKhata } from "./khata-schema";
 import { requireModule, requireStaffRoom } from "./plan";
+import { nextKotNumber } from "./kot-number";
 import { freeSeats } from "./seating";
 import { cashBackForCancel, NO_SHIFT, shiftAt, shiftForCash, shiftsOfDay } from "./shifts";
 import { raiseAlerts } from "./alerts";
@@ -380,6 +381,10 @@ async function saveBills(user: SessionUser, bills: BillInput[], { shop, branch, 
         }
         // A table's order billed at the counter: close it (and its kitchen tickets).
         if (table) await closeTableOrder(tx, table, bill.id, shop.tableFreeOnBill);
+        // A bill made at the counter (e.g. takeaway): the kitchen gets its items now. One synced long after isn't cooked again.
+        else if (shop.kotOnBill && shop.moduleKitchen && !hold?.tableOrderId && billedAt.getTime() > Date.now() - 60 * 60_000) {
+          await sendBillToKitchen(tx, user, { shopId: shop.id, branchId: billBranch, bill, token: shop.tokensEnabled ? (b.token ?? null) : null, lines });
+        }
         if (hold && !hold.tableOrderId) {
           const closed = await tx.heldBill.updateMany({ where: { id: hold.id, billId: hold.billId }, data: { status: "BILLED", billId: bill.id, closedAt: new Date(), version: { increment: 1 } } });
           if (closed.count !== 1) throw conflict(`${hold.code} ${hold.name} was just billed on another device`);
@@ -426,6 +431,35 @@ async function saveBills(user: SessionUser, bills: BillInput[], { shop, branch, 
   }
   // The device learns here when the owner switches bill checks on or changes the limit.
   return { saved: out, controls: { on: shop.billControls, limitBps: shop.discountLimitBps } };
+}
+
+/** One kitchen ticket with everything on a counter bill, on an order that is already billed. */
+async function sendBillToKitchen(
+  tx: Prisma.TransactionClient,
+  user: SessionUser,
+  b: { shopId: string; branchId: string | null; bill: { id: string; number: number }; token: number | null; lines: { menuItemId: string | null; stockItemId: string | null; inventoryId: string | null; name: string; variant: string | null; quantity: number; unitPrice: number }[] },
+) {
+  const tableName = b.token ? `Takeaway #${b.token}` : `Takeaway bill ${b.bill.number}`;
+  const base = { shopId: b.shopId, branchId: b.branchId, tableName };
+  const order = await tx.tableOrder.create({ data: { ...base, status: "BILLED", billId: b.bill.id, closedAt: new Date(), openedById: user.id, counterBill: true } });
+  const branchKey = b.branchId ?? "";
+  const today = istDate();
+  const number = await nextKotNumber(tx, b.shopId, branchKey, today);
+  const kot = await tx.kot.create({ data: { ...base, branchKey, businessDate: today, number, orderId: order.id, sentById: user.id, sentByName: user.name ?? null } });
+  await tx.tableOrderItem.createMany({
+    data: b.lines.map((l) => ({
+      orderId: order.id,
+      kotId: kot.id,
+      source: l.menuItemId ? "menu" : l.stockItemId ? "stock" : l.inventoryId ? "inv" : null,
+      refId: l.menuItemId ?? l.stockItemId ?? l.inventoryId,
+      name: l.name,
+      variant: l.variant,
+      quantity: l.quantity,
+      unitPrice: l.unitPrice,
+      addedById: user.id,
+      addedByName: user.name ?? null,
+    })),
+  });
 }
 
 const alreadyBilled = (tableName: string, number: number) => `${tableName} is already billed (bill no. ${number}). Remove this one so it isn't counted twice`;
@@ -546,6 +580,8 @@ export async function voidBillIn(tx: Prisma.TransactionClient, user: SessionUser
     data: { status: "VOID", voidedAt: new Date(), voidReason: reason, voidedById: user.id },
   });
   if (r.count !== 1) throw conflict("This bill is already cancelled");
+  // Its kitchen ticket, if the food isn't ready yet.
+  await tx.kot.updateMany({ where: { order: { billId: bill.id, counterBill: true }, status: { in: ["NEW", "PREPARING"] } }, data: { status: "CANCELLED" } });
   await cashBackForCancel(tx, bill, request ? { id: request.requestedById, name: request.requestedByName } : { id: user.id, name: user.name });
   if (bill.khataCustomerId) await reverseBillOnKhata(tx, bill.id);
   for (const l of bill.items) {
@@ -789,6 +825,8 @@ export async function billingReport(shopId: string, from: string, to: string, br
 export const zBillingSettings = z.object({
   billingStyle: z.enum(["PRODUCTS", "MENU"]).optional(),
   tokensEnabled: z.boolean().optional(),
+  /** Counter bills go to the kitchen as a ticket. */
+  kotOnBill: z.boolean().optional(),
   receiptFooter: z.string().trim().max(200).nullable().optional(),
   /** Bills without GST (Bill of Supply). */
   nonGst: z.boolean().optional(),

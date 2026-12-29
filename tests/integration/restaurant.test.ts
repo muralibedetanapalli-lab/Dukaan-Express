@@ -4,7 +4,7 @@ vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined, s
 
 import { db } from "@/server/db";
 import type { SessionUser } from "@/server/auth/session";
-import { createCashier, syncBills } from "@/server/services/billing";
+import { createCashier, syncBills, updateBillingSettings, voidBill } from "@/server/services/billing";
 import { planSettings } from "@/server/services/plan";
 import {
   addOrderItems,
@@ -108,6 +108,50 @@ describe("restaurant modules", () => {
     // A shop without the module can't ask.
     await db.shop.update({ where: { id: f.shop.id }, data: { moduleKitchen: false } });
     await expect(nextKotToPrint(counter)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("a counter bill goes to the kitchen once, when the shop wants it; a table's bill doesn't go again", async () => {
+    const { f, owner, dosa } = await restaurant();
+    await addTables(owner, { prefix: "T", from: 1, count: 1, area: "", seats: 4 });
+    const waiter = await login(owner, "WAITER");
+    const counter = await login(owner, "BILLING");
+    let c = 0;
+    const bill = (over: object = {}) => ({
+      clientId: `kot-bill-${++c}-${"x".repeat(12)}`, token: c, billedAt: new Date(), discount: 0, paymentMode: "CASH" as const,
+      items: [{ menuItemId: dosa.id, name: "Masala Dosa", variant: null, quantity: 2, unitPrice: 6000 }], ...over,
+    }) as Parameters<typeof syncBills>[1][number];
+    await syncBills(counter, [bill()]);
+    expect(await nextKotToPrint(counter)).toBeNull(); // off until the owner turns it on
+    await updateBillingSettings(owner, { kotOnBill: true });
+
+    const b = bill();
+    const saved = (await syncBills(counter, [b])).saved[0];
+    await syncBills(counter, [b]); // synced again: same bill, same ticket
+    const t = (await nextKotToPrint(counter))!;
+    expect(t.ticket).toMatchObject({ number: 1, tableName: "Takeaway #2", items: [{ name: "Masala Dosa", quantity: 2 }] });
+    expect(await nextKotToPrint(counter)).toBeNull();
+    expect((await kitchenBoard(owner)).kots.map((k) => [k.tableName, k.status])).toEqual([["Takeaway #2", "NEW"]]);
+    expect((await tableFloor(owner)).takeaway).toEqual([]); // not a running order
+    expect((await waiterSummary(owner)).rows.every((r) => r.tables === 0)).toBe(true);
+
+    // Cancelled before it's cooked: off the kitchen screen. Made offline hours ago: not cooked now.
+    await voidBill(owner, saved.id, "wrong order");
+    expect((await kitchenBoard(owner)).kots).toEqual([]);
+    await syncBills(counter, [bill({ billedAt: new Date(Date.now() - 2 * 3600_000), offline: true })]);
+    expect(await nextKotToPrint(counter)).toBeNull();
+
+    // A table's food went when the waiter sent it.
+    const { id } = await openOrder(waiter, { tableId: (await tableFloor(waiter)).tables[0].id, guests: 2 });
+    await addOrderItems(waiter, id, { items: [{ source: "menu", refId: dosa.id, quantity: 2 }] });
+    await sendKot(waiter, id);
+    await syncBills(counter, [bill({ tableOrderId: id })]);
+    expect(await db.kot.count({ where: { shopId: f.shop.id } })).toBe(2);
+
+    // A waiter's ticket and counter bills at the same moment: every one gets through with its own number.
+    const { id: again } = await openOrder(waiter, { tableId: (await tableFloor(waiter)).tables[0].id, guests: 2 });
+    await addOrderItems(waiter, again, { items: [{ source: "menu", refId: dosa.id, quantity: 1 }] });
+    await Promise.all([sendKot(waiter, again), syncBills(counter, [bill()]), syncBills(owner, [bill()])]);
+    expect((await db.kot.findMany({ where: { shopId: f.shop.id }, orderBy: { number: "asc" } })).map((k) => k.number)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it("table → waiter order → KOT → kitchen ready → served → billed at the counter closes the table", async () => {
