@@ -171,7 +171,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the menu" className="pl-8" aria-label="Search the menu" />
       </div>
       {!q && categories.length > 1 && (
-        <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 [scrollbar-width:none]">
+        <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 [scrollbar-width:none] md:flex-wrap">
           {[null, ...categories].map((c) => (
             <button
               key={c ?? "all"}
@@ -184,7 +184,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
           ))}
         </div>
       )}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {shown.map((i) => {
           const inDraft = draft.filter((d) => d.item.id === i.id && d.item.source === i.source).reduce((s, d) => s + d.quantity, 0);
           return (
@@ -366,7 +366,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
           </button>
         ))}
       </div>
-      <div className="grid gap-3 md:grid-cols-[1fr_380px]">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_300px] lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className={cn(mobileTab !== "menu" && "hidden md:block")}>
           {menu}
           {draft.length > 0 && (
@@ -378,7 +378,7 @@ export function OrderClient({ initial }: { initial: OrderScreen }) {
             </div>
           )}
         </div>
-        <div className={cn(mobileTab !== "order" && "hidden md:block")}>{order}</div>
+        <div className={cn("md:sticky md:top-20 md:max-h-[calc(100dvh-6rem)] md:self-start md:overflow-y-auto", mobileTab !== "order" && "hidden md:block")}>{order}</div>
       </div>
 
       {noteFor && (
