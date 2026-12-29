@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { AuthShell } from "@/components/shared/auth-shell";
+import { skipIfSignedIn } from "@/server/auth/session";
 import { riderSignupAreas } from "@/server/services/rider-kyc";
 import { SignupForm } from "../signup/signup-form";
 
@@ -8,6 +9,7 @@ export const dynamic = "force-dynamic";
 
 /** Public: anyone can sign up as a Dukaan Express delivery rider (documents and approval come next). */
 export default async function RiderSignupPage() {
+  await skipIfSignedIn();
   const areas = await riderSignupAreas();
   return (
     <AuthShell>

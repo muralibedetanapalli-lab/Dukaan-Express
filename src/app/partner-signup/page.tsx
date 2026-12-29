@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { AuthShell } from "@/components/shared/auth-shell";
+import { skipIfSignedIn } from "@/server/auth/session";
 import { PlanOffer } from "@/components/shared/plan-offer";
 import { getSettings } from "@/server/services/settings";
 import { referralOpen } from "@/server/services/referral";
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 /** Public: a shop owner signs up their shop on the Free plan (counter billing + menu, one outlet). */
 export default async function PartnerSignupPage({ searchParams }: { searchParams: Promise<{ ref?: string | string[] }> }) {
+  await skipIfSignedIn();
   const { ref } = await searchParams;
   const code = (await referralOpen()) ? (typeof ref === "string" ? ref.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 20) : "") : null;
   const s = (await getSettings()).plans;

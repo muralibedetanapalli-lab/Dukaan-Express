@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { AuthShell } from "@/components/shared/auth-shell";
+import { skipIfSignedIn } from "@/server/auth/session";
 import { bpsToPercent, formatINR } from "@/lib/money";
 import { referralOpen } from "@/server/services/referral";
 import { getSettings } from "@/server/services/settings";
@@ -11,6 +12,7 @@ export const dynamic = "force-dynamic";
 
 /** Public: join Refer & Earn. Shop owners join from their shop menu instead, with the login they have. */
 export default async function ReferSignupPage() {
+  await skipIfSignedIn();
   const r = (await getSettings()).referral;
   if (!(await referralOpen())) {
     return (

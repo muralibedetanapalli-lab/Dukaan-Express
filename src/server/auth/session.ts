@@ -1,9 +1,10 @@
 import "server-only";
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { cache } from "react";
 import { db } from "@/server/db";
 import { env } from "@/server/env";
-import { SESSION_COOKIE, signSession, verifySession, type Role } from "./jwt";
+import { ROLE_HOME, SESSION_COOKIE, signSession, verifySession, type Role } from "./jwt";
 
 export interface SessionUser {
   id: string;
@@ -69,6 +70,20 @@ export async function resolveToken(token: string | undefined): Promise<SessionUs
     staffCanKitchen: user.shopStaff?.canKitchen ?? false,
     staffCanManage: user.shopStaff?.canManage ?? false,
   };
+}
+
+/** Where a signed-in user belongs, or null when their login can't open its own area (that area would send them back to log in). */
+export function signedInHome(user: SessionUser | null): string | null {
+  if (!user) return null;
+  if (user.role === "DEALER" && !user.dealerId) return null;
+  if (user.role === "RIDER" && !user.riderId) return null;
+  return ROLE_HOME[user.role];
+}
+
+/** For login and signup pages: someone already signed in goes to their home. */
+export async function skipIfSignedIn() {
+  const home = signedInHome(await getSessionUser());
+  if (home) redirect(home);
 }
 
 export async function createSessionCookie(user: { id: string; role: Role; sessionVersion: number; name: string | null }) {

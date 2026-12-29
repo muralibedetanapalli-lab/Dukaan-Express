@@ -56,10 +56,8 @@ export async function proxy(req: NextRequest) {
     return NextResponse.redirect(new URL(session ? HOME[session.role] : "/login/staff", process.env.PARTNER_URL));
   }
 
-  if (pathname === "/login" || pathname === "/login/staff" || pathname === "/signup" || pathname === "/rider-signup" || pathname === "/partner-signup" || pathname === "/refer-signup") {
-    if (session) return NextResponse.redirect(new URL(HOME[session.role], req.url));
-    return NextResponse.next();
-  }
+  // Login and signup pages send people who are already signed in home themselves (skipIfSignedIn). Not here: this
+  // only sees the cookie, so a login revoked in the database would bounce between its home and the login page forever.
 
   const rule = RULES.find((r) => pathname === r.prefix || pathname.startsWith(`${r.prefix}/`));
   if (!rule) {
