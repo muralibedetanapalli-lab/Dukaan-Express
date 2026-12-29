@@ -27,7 +27,7 @@ export type ReceiptBill = {
   refunded?: number;
 };
 
-export type Line = { text: string; align?: "left" | "center" | "right"; bold?: boolean; big?: boolean };
+export type Line = { text: string; align?: "left" | "center" | "right"; bold?: boolean; /** Double width and height: only half as many letters fit. */ big?: boolean; /** Double height, normal width. */ tall?: boolean };
 
 const rs = (paise: number) => (paise / 100).toFixed(2);
 const qty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
@@ -71,7 +71,7 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
     timeZone: "Asia/Kolkata",
   });
   const L: Line[] = [];
-  L.push({ text: ascii(shop.name), align: "center", bold: true, big: true });
+  for (const l of wrap(ascii(shop.name), Math.floor(width / 2))) L.push({ text: l, align: "center", bold: true, big: true });
   for (const l of wrap(ascii(shop.address), width)) L.push({ text: l, align: "center" });
   if (shop.phone) L.push({ text: `Ph: ${shop.phone}`, align: "center" });
   // A shop billing without GST prints a Bill of Supply: no GSTIN, and says no GST is charged.
@@ -98,7 +98,7 @@ export function receiptLines(shop: ReceiptShop, b: ReceiptBill, width = 32): Lin
     L.push({ text: pair("Subtotal", rs(b.subtotal), width) });
     L.push({ text: pair("Discount", `-${rs(b.discount)}`, width) });
   }
-  L.push({ text: pair("TOTAL", `Rs.${rs(b.total)}`, width), bold: true, big: width >= 40 });
+  L.push({ text: pair("TOTAL", `Rs.${rs(b.total)}`, width), bold: true, tall: width >= 40 });
   if (b.refunded) {
     L.push({ text: pair("Refunded", `-${rs(b.refunded)}`, width) });
     L.push({ text: pair("Net", rs(b.total - b.refunded), width), bold: true });
@@ -133,7 +133,7 @@ export function receiptEscPos(lines: Line[], logo?: Uint8Array | null) {
   for (const l of lines) {
     out.push(0x1b, 0x61, l.align === "center" ? 1 : l.align === "right" ? 2 : 0);
     out.push(0x1b, 0x45, l.bold ? 1 : 0);
-    out.push(0x1d, 0x21, l.big ? 0x11 : 0x00);
+    out.push(0x1d, 0x21, l.big ? 0x11 : l.tall ? 0x01 : 0x00);
     enc(l.text);
     out.push(0x0a);
   }
@@ -155,17 +155,21 @@ export function receiptText(lines: Line[]) {
 
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
-/** Print in the browser (desktop / no Bluetooth printer), sized for a receipt roll. */
-export function printReceiptInBrowser(lines: Line[], widthMm = 58, logoUrl?: string | null) {
+/**
+ * Print in the browser (desktop / no Bluetooth printer), sized for a receipt roll. `columns` letters fit on a line:
+ * receipt printers can only print on 48 mm of 58 mm paper and 72 mm of 80 mm paper, and each PC has its own font.
+ */
+export function printReceiptInBrowser(lines: Line[], widthMm = 58, logoUrl?: string | null, columns = widthMm === 80 ? 48 : 32) {
+  const textMm = widthMm === 80 ? 70 : 48;
   const logo = logoUrl && /^(https:\/\/|\/)/.test(logoUrl) ? `<p class="c"><img src="${escapeHtml(logoUrl)}" alt=""></p>` : "";
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Bill</title><style>
-@page{size:${widthMm}mm auto;margin:2mm}body{margin:0;font:12px/1.35 ui-monospace,Consolas,monospace;width:${widthMm - 4}mm;color:#000}
-p{margin:0;white-space:pre-wrap}.c{text-align:center}.r{text-align:right}.b{font-weight:700}.g{font-size:16px}
+@page{size:${widthMm}mm auto;margin:2mm}body{margin:0;font:9px/1.35 ui-monospace,Consolas,monospace;width:${textMm}mm;color:#000}
+p{margin:0;white-space:pre-wrap}.c{text-align:center}.r{text-align:right}.b{font-weight:700}.g{font-size:1.4em}.t{font-size:1em;line-height:1.8}
 img{max-width:60%;max-height:22mm;object-fit:contain;filter:grayscale(1);margin-bottom:1mm}
 </style></head><body>${logo}${lines
     .map(
       (l) =>
-        `<p class="${[l.align === "center" ? "c" : l.align === "right" ? "r" : "", l.bold ? "b" : "", l.big ? "g" : ""].join(" ")}">${escapeHtml(l.text) || "&nbsp;"}</p>`,
+        `<p class="${[l.align === "center" ? "c" : l.align === "right" ? "r" : "", l.bold ? "b" : "", l.big ? "g" : l.tall ? "t" : ""].join(" ")}">${escapeHtml(l.text) || "&nbsp;"}</p>`,
     )
     .join("")}</body></html>`;
   const frame = document.createElement("iframe");
@@ -175,6 +179,14 @@ img{max-width:60%;max-height:22mm;object-fit:contain;filter:grayscale(1);margin-
   doc.open();
   doc.write(html);
   doc.close();
+  // Size the letters so a full line just fits.
+  const probe = doc.createElement("span");
+  probe.style.cssText = "position:absolute;white-space:pre;font-size:100px;font-weight:700";
+  probe.textContent = "0".repeat(columns);
+  doc.body.appendChild(probe);
+  const wide = probe.getBoundingClientRect().width;
+  probe.remove();
+  if (wide > 0) doc.body.style.fontSize = `${Math.floor((((textMm / 25.4) * 96 * 100) / wide) * 0.985 * 100) / 100}px`;
   // Wait for the logo (if any) so it makes it onto the paper; don't wait forever.
   const img = doc.querySelector("img");
   let printed = false;

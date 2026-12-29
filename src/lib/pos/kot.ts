@@ -43,7 +43,7 @@ export const kotEscPos = (k: KotPrint) => receiptEscPos(kotLines(k).map((l) => (
 
 export async function printKot(k: KotPrint) {
   const to = kitchenPrinter();
-  if (!to) return printReceiptInBrowser(kotLines(k));
+  if (!to) return printReceiptInBrowser(kotLines(k), 58, null, 28);
   try {
     await printBytes(to.address, toBase64(kotEscPos(k)));
   } catch (e) {
